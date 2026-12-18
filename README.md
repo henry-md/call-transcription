@@ -60,10 +60,18 @@ The Mac saves each conference under `~/Developer/call-transcription/call-recordi
 
 - `audio.mp3` is the original mixed conference audio. Twilio retains a copy. `audio.mp4` is an audio-only AAC copy for playback.
 - `transcript.md` has timestamps, speaker labels and a note about attribution.
-- Open `transcript.html` in a browser beside `audio.mp3`. Select any line to play from that point. The page highlights active lines and can scroll with playback. It works offline.
+- Open `transcript.html` in a browser beside `audio.mp3`. Select any line to play from that point. The page highlights active lines and can scroll with playback. Search and playback work offline.
 - `summary.md` starts with **Context**, including the known participants, numbers, recording time and caller's explanation. **Summary** contains excerpts about the conversation and outcome, followed by **Action items**. Check names and commitments against the recording. No follow-up happens automatically.
 
 After processing, `annotate` rewrites the Context section while keeping the Summary and any reviewed action items. A new label renames the folder and updates the index. If you rename a folder in Finder, keep its hidden `.bridge.json` identifier so the next sync can locate it.
+
+## Search a transcript
+
+Press `/` or click the search box. Type a speaker, a few words or both. Search keeps lines that contain all the terms in any order and highlights the matching words. For example, `henyr firday` finds Henry’s lines about Friday. Search ignores case and accents and allows small typos in words of four or more letters. Shorter terms and numbers use substring matching.
+
+Select a result to play it, or press Enter to focus the first result and Enter again to play. Press Escape or click Clear to restore the full transcript. Searching never uploads the call or your query.
+
+New pages include search automatically. To preview upgrades for older pages, run `python3 -B refresh_transcripts.py`. Add `--apply` to update recognized pages in place. This preserves the text, speaker labels and timing from the HTML and leaves audio and Markdown files alone. It skips unrecognized templates.
 
 ## How speaker labels work
 

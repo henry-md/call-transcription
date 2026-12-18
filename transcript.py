@@ -3,6 +3,7 @@
 import math
 import re
 from html import escape
+from pathlib import Path
 from string import Template
 
 
@@ -43,7 +44,8 @@ def render_html(segments, note, title):
             f'<span class="time">{timestamp(start)}</span> '
             f'<strong>{escape(speaker)}</strong> <span>{escape(turn["text"])}</span></button>'
         )
-    return _PAGE.substitute(title=escape(title), note=escape(note),
+    search = Path(__file__).with_name("transcript_search.js").read_text(encoding="utf-8")
+    return _PAGE.substitute(title=escape(title), note=escape(note), search=search,
                             turns="\n".join(rows) or "<p>No speech detected.</p>")
 
 
@@ -69,15 +71,32 @@ header, .controls, .time { color: var(--quiet); font-size: .875rem }
 header b { font-size: .75rem; letter-spacing: .12em; text-transform: uppercase }
 h1 { color: var(--ink); font-size: clamp(1.6rem, 5vw, 2.4rem); line-height: 1.16;
      letter-spacing: -.03em; margin: .4rem 0 .6rem }
-.controls { position: sticky; top: 0; background: var(--page); padding: 1.2rem 0 .85rem;
+.controls { position: sticky; top: 0; z-index: 1; background: var(--page); padding: 1.2rem 0 .85rem;
             border-bottom: 1px solid var(--line); display: flex; flex-wrap: wrap;
             align-items: center; justify-content: space-between; gap: .6rem }
 audio { width: 100% }
 input { accent-color: var(--ink); vertical-align: middle }
 label, button { cursor: pointer }
+.search { display: flex; align-items: center; gap: .65rem; width: 100%; min-width: 0;
+          padding: .55rem .8rem; border: 1px solid var(--line); border-radius: .65rem;
+          background: color-mix(in srgb, var(--ink) 3%, var(--page)) }
+.search:focus-within { outline: 2px solid var(--ink); outline-offset: 1px }
+.search svg { flex: none }
+#search { flex: 1; min-width: 0; border: 0; padding: 0; outline: none; color: var(--ink);
+          background: transparent; font: 1rem/1.6 system-ui, sans-serif }
+#search::placeholder { color: var(--quiet) }
+#search::-webkit-search-cancel-button { display: none }
+#count { font-variant-numeric: tabular-nums; white-space: nowrap }
+kbd { border: 1px solid var(--line); padding: 0 .4rem; border-radius: .3rem; font: inherit }
+#clear { border: 0; border-left: 1px solid var(--line); padding: .2rem 0 .2rem .65rem;
+         color: var(--ink); background: transparent; font: inherit; font-weight: 600 }
+#clear:hover { text-decoration: underline }
+#empty { text-align: center; color: var(--quiet); margin: 2rem 0 }
+mark { color: #392600; background: #ffe394; border-radius: .2rem }
+[hidden] { display: none !important }
 .turn { color: inherit; background: transparent; border: 0; border-bottom: 1px solid var(--line);
         font: inherit; width: 100%; text-align: left; padding: 1rem .75rem;
-        overflow-wrap: anywhere; scroll-margin-top: 9rem;
+        overflow-wrap: anywhere; scroll-margin-top: 13rem;
         display: grid; grid-template-columns: 6rem 8rem 1fr; gap: .25rem .75rem; align-items: baseline }
 .turn:hover { background: color-mix(in srgb, var(--speaker) 5%, transparent) }
 .turn[aria-current] { background: color-mix(in srgb, var(--speaker) 11%, transparent);
@@ -87,9 +106,13 @@ strong { color: var(--speaker); font-size: .9rem }
 .time { font-variant-numeric: tabular-nums }
 @media (max-width: 38rem) {
   body { padding-top: 1.5rem }
-  .turn { grid-template-columns: auto 1fr }
+  .controls { padding-top: .6rem }
+  .search { gap: .45rem; padding: .5rem .6rem }
+  kbd { display: none }
+  .turn { grid-template-columns: auto 1fr; scroll-margin-top: 15rem }
   .turn span:last-child { grid-column: 1 / -1 }
 }
+@media (max-height: 26rem) { .controls { position: static } }
 </style>
 </head>
 <body>
@@ -98,13 +121,26 @@ strong { color: var(--speaker); font-size: .9rem }
   <audio controls preload="metadata" src="audio.mp3" aria-label="Call recording"></audio>
   <span id="hint" role="status">Select a line to play from that point.</span>
   <label><input type="checkbox" checked> Follow playback</label>
+  <div class="search" role="search">
+    <svg aria-hidden="true" width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8">
+      <circle cx="8.5" cy="8.5" r="6.3"/><path d="M13 13l5 5" stroke-linecap="round"/>
+    </svg>
+    <input type="search" id="search" aria-label="Search transcript and speakers" aria-controls="lines"
+           placeholder="Search words or speakers" maxlength="256" autocomplete="off" spellcheck="false" aria-keyshortcuts="/">
+    <span id="count" role="status"></span>
+    <kbd aria-hidden="true">/</kbd>
+    <button type="button" id="clear" aria-label="Clear search" hidden>Clear</button>
+  </div>
 </div>
+<p id="empty" hidden>Try fewer words or a speaker’s name.</p>
+<div id="lines">
 <main>
 $turns
 </main>
+</div>
 <script>
 const player = document.querySelector('audio');
-const follow = document.querySelector('input');
+const follow = document.querySelector('input[type="checkbox"]');
 const controls = document.querySelector('.controls');
 const hint = document.getElementById('hint');
 const turns = Array.from(document.querySelectorAll('.turn'), button => {
@@ -119,6 +155,12 @@ const turns = Array.from(document.querySelectorAll('.turn'), button => {
   return { button, start, end };
 });
 
+function reveal(button) {
+  const rect = button.getBoundingClientRect();
+  const top = Math.max(0, controls.getBoundingClientRect().bottom);
+  if (rect.top < top || rect.bottom > innerHeight) scrollBy(0, rect.top - top);
+}
+
 function update() {
   const time = player.currentTime;
   // Several participants can speak at once. Clear all highlights in silent gaps.
@@ -131,11 +173,7 @@ function update() {
       continue;
     }
     turn.button.setAttribute('aria-current', 'time');
-    if (follow.checked && !player.paused) {
-      const rect = turn.button.getBoundingClientRect();
-      const top = controls.getBoundingClientRect().bottom;
-      if (rect.top < top || rect.bottom > innerHeight) scrollBy(0, rect.top - top);
-    }
+    if (follow.checked && !player.paused && !turn.button.hidden) reveal(turn.button);
   }
 }
 for (const event of ['timeupdate', 'seeking', 'seeked', 'play', 'ended']) {
@@ -146,6 +184,9 @@ function audioError() {
 }
 player.addEventListener('error', audioError);
 if (player.error) audioError();
+
+$search
+enableSearch(turns, reveal);
 </script>
 </body>
 </html>

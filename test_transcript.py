@@ -1,6 +1,9 @@
 """Offline checks for both transcript formats."""
 
+import shutil
+import subprocess
 import unittest
+from pathlib import Path
 
 from transcript import render_html, render_markdown, timestamp
 
@@ -32,7 +35,7 @@ class TranscriptTests(unittest.TestCase):
         self.assertIn("[00:02.25] **Speaker 2** Yes.", markdown)
         self.assertIn('src="audio.mp3"', page)
         self.assertNotIn("https://", page)
-        self.assertEqual(page.count('<button '), 3)
+        self.assertEqual(page.count('class="turn '), 3)
         self.assertEqual(page.count('class="turn c0"'), 2)
         self.assertIn('class="turn c1" data-start="2.25" data-end="3.0"', page)
 
@@ -42,10 +45,45 @@ class TranscriptTests(unittest.TestCase):
         page = render_html(turns, attack, attack)
         markdown = render_markdown(turns, attack, attack)
         self.assertEqual(page.count("<script>"), 1)
-        self.assertEqual(page.count("</button>"), 1)
+        self.assertEqual(page.split("<main>")[1].count("</button>"), 1)
+        self.assertNotIn("innerHTML", page)
         self.assertNotIn("<script>", markdown)
         self.assertNotIn("![", markdown)
         self.assertEqual(markdown.count("\n"), 5)
+
+    def test_search_is_embedded_and_does_not_depend_on_external_files(self):
+        page = render_html(TURNS, NOTE, TITLE)
+        self.assertIn('type="search"', page)
+        self.assertIn('type="checkbox"', page)
+        self.assertIn('enableSearch(turns, reveal);', page)
+        self.assertIn(Path(__file__).with_name("transcript_search.js").read_text(), page)
+        self.assertNotIn("<script src", page)
+
+    @unittest.skipUnless(shutil.which("node"), "requires Node to run the offline search code")
+    def test_search_terms_and_original_highlight_offsets(self):
+        script = Path(__file__).with_name("transcript_search.js").read_text()
+        checks = """
+        const assert = require('node:assert/strict');
+        const text = 'Henry Let’s meet at Café Azul on Friday.';
+        const tokens = words(text);
+        const keys = tokens.map(token => token.key);
+        const other = ['appointment', 'yes', '2026'];
+        const search = query => buildQuery([...keys, ...other], query);
+        const query = search("firday cafe HENYR");
+        assert.ok(query.includes(keys));
+        assert.deepEqual(tokens.filter(t => query.hits.has(t.key)).map(t => text.slice(t.start, t.end)),
+                         ['Henry', 'Café', 'Friday']);
+        assert.ok(search("let's, aziul").includes(keys));
+        assert.ok(search("frday").includes(keys));
+        assert.ok(search("apointmnet").includes(other));
+        assert.ok(search("ppoint").includes(other));
+        assert.ok(!search("henry appointment").includes(keys));
+        assert.ok(!search("2025").includes(other));
+        assert.ok(!search("yet").includes(other));
+        assert.ok(!search("  !... ").active);
+        assert.ok(search("").includes([]));
+        """
+        subprocess.run(["node", "-"], input=script + "\n" + checks, text=True, check=True)
 
     def test_invalid_intervals_never_enter_the_html(self):
         for start, end in ((-1, 0), (4, 3), ("NaN", 2), (2, float("inf")), ('1" hidden', 2)):
