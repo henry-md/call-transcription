@@ -30,6 +30,7 @@ def parse_args():
     dial = commands.add_parser("dial", help="Call a number and join it to the bridge")
     dial.add_argument("number", metavar="E.164", help="Phone number including + and country code")
     henry = commands.add_parser("add-henry", help="Call Henry's cell and join him to the bridge")
+    henry.add_argument("--conference-sid", metavar="CF...", help="Only join this specific live bridge")
     for command in (dial, henry):
         command.add_argument("--dry-run", action="store_true", help="Show the request without making a call")
     commands.add_parser("status", help="List the active conference and its participants")
@@ -51,11 +52,16 @@ def henry_cell():
     return cell
 
 
-def add_participant(number, dry_run):
+def add_participant(number, dry_run, conference_sid=None):
     if not re.fullmatch(r"\+[1-9][0-9]{1,14}", number):
         raise BridgeError("Use an E.164 phone number with a leading + and country code.")
     if number == FROM_NUMBER:
         raise BridgeError("The bridge cannot dial its own number.")
+    path = PARTICIPANTS
+    if conference_sid is not None:
+        if not re.fullmatch(r"CF[0-9a-fA-F]{32}", conference_sid):
+            raise BridgeError("Invalid conference SID.")
+        path = f"/Conferences/{conference_sid}/Participants.json"
     form = {
         "From": FROM_NUMBER,
         "To": number,
@@ -67,11 +73,19 @@ def add_participant(number, dry_run):
     }
     if dry_run:
         print(f"Dry run from {FROM_NUMBER} to {number}. No request sent.")
-        print("POST /2010-04-01/Accounts/{accountSid}" + PARTICIPANTS)
+        print("POST /2010-04-01/Accounts/{accountSid}" + path)
         print("Content-Type: application/x-www-form-urlencoded\n")
         print(urlencode(form))
         return
-    participant = Client().post(PARTICIPANTS, form)
+    client = Client()
+    if conference_sid is not None:
+        room = client.get(f"/Conferences/{conference_sid}.json")
+        if (room.get("sid") != conference_sid or room.get("friendly_name") != ROOM
+                or room.get("status") not in ("init", "in-progress")):
+            raise BridgeError("The requested room is not a live Grok Bot bridge.")
+        if not any(p.get("status") == "connected" for p in items(client, path, "participants")):
+            raise BridgeError("No one is connected to the requested bridge.")
+    participant = client.post(path, form)
     print(f"Requested a call to {number} for {ROOM}. Call SID {participant['call_sid']}.")
 
 
@@ -131,7 +145,7 @@ def main():
         return sync() if args.command == "sync" else report()
     if args.command in ("dial", "add-henry"):
         number = henry_cell() if args.command == "add-henry" else args.number
-        add_participant(number, args.dry_run)
+        add_participant(number, args.dry_run, getattr(args, "conference_sid", None))
     elif args.command == "recordings":
         if args.count < 1:
             raise BridgeError("N must be a positive integer.")

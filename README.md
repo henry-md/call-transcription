@@ -13,7 +13,7 @@ Grok Bot has a native [recorded-calls skill](skills/recorded-calls/SKILL.md). It
 1. Grok Bot runs `~/Developer/call-transcription/bridge status`. If someone is already there, don't start an unrelated call.
 2. Tell the voice agent, "Call +12025550125. Listen to the recording notice and wait in the bridge while Grok Bot dials the business. Stay connected during the wait. When the business answers, tell them the call is being recorded and get permission before proceeding. If they decline, end the conversation. Never use transferTo."
 3. Once the voice agent is waiting, Grok Bot runs `~/Developer/call-transcription/bridge dial <business-number>` with the actual E.164 number. Outbound participants skip the inbound recording notice. Arrange consent in advance if it must precede recording.
-4. When Henry wants to take over, tell him the call is recorded and run `~/Developer/call-transcription/bridge add-henry`. Wait until Henry answers and confirms he can hear the business. The agent can then hang up its own leg. Keep the conference open.
+4. When Henry wants to take over, tell him the call is recorded and run `~/Developer/call-transcription/bridge add-henry --conference-sid <CF...>` using the conference SID from `bridge status`. Wait until Henry answers and confirms he can hear the business. The agent can then hang up its own leg. Keep the conference open.
 5. To bring the agent back while Henry and the business are connected, have it call +12025550125 again. It rejoins the same room. Use `bridge end` only when the conversation is finished.
 6. Check `~/Developer/call-transcription/bridge sync-status` for the conference SID and files. If Twilio is still processing the audio, allow time for another check.
 
@@ -32,7 +32,7 @@ cd ~/Developer/call-transcription
 | Command | Effect |
 | --- | --- |
 | `./bridge dial <E.164> [--dry-run]` | Dials from +12025550125. The participant request also enables conference recording if it starts the room. |
-| `./bridge add-henry [--dry-run]` | Dials the private `henry_cell` number with the same recording settings. |
+| `./bridge add-henry [--conference-sid CF...] [--dry-run]` | Dials the private `henry_cell` number. With a SID, it requires a connected participant in that exact bridge and never creates a new room. |
 | `./bridge status` | Lists the waiting or active conference and participants by call SID, with available status, mute and hold information. |
 | `./bridge end` | Immediately disconnects everyone in the active bridge. |
 | `./bridge recordings [N]` | Lists the newest N completed recordings for this room (default 5) and downloads the newest completed MP3. |

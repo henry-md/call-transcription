@@ -42,6 +42,38 @@ class CommandTests(unittest.TestCase):
             self.invoke("add-henry", "--dry-run")
         self.assert_dry("+12025550124")
 
+    def test_handoff_to_waiting_room_uses_sid(self):
+        sid = "CF" + "1" * 32
+        client = self.client.return_value
+        client.get.side_effect = [
+            {"sid": sid, "friendly_name": cli.ROOM, "status": "init"},
+            {"participants": [{"status": "connected"}]},
+        ]
+        client.post.return_value = {"call_sid": "CA" + "2" * 32}
+        with patch.object(cli, "henry_cell", return_value="+12025550124"):
+            self.invoke("add-henry", "--conference-sid", sid, "--dry-run")
+            self.client.assert_not_called()
+            self.assertIn(f"/Conferences/{sid}/Participants.json", self.output.getvalue())
+            self.invoke("add-henry", "--conference-sid", sid)
+        client.post.assert_called_once()
+        self.assertEqual(client.post.call_args.args[0], f"/Conferences/{sid}/Participants.json")
+        self.assertEqual(client.post.call_args.args[1]["To"], "+12025550124")
+
+    def test_invalid_closed_unrelated_or_empty_bridge_never_rings(self):
+        sid = "CF" + "1" * 32
+        client = self.client.return_value
+        with self.assertRaises(cli.BridgeError):
+            cli.add_participant("+12025550124", False, "")
+        self.client.assert_not_called()
+        for name, status in [(cli.ROOM, "completed"), ("other", "init"), (cli.ROOM, "in-progress")]:
+            client.get.side_effect = [
+                {"sid": sid, "friendly_name": name, "status": status},
+                {"participants": []},
+            ]
+            with self.assertRaises(cli.BridgeError):
+                cli.add_participant("+12025550124", False, sid)
+        client.post.assert_not_called()
+
     def test_block_self_dial_and_ambiguous_flags(self):
         for number, flag in ((cli.FROM_NUMBER, "--dry-run"), ("911", "--dry-run"),
                              ("+12025550123", "--dry")):
