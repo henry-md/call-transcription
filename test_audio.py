@@ -47,13 +47,33 @@ class RecordingTests(unittest.TestCase):
 
     def test_missing_transcript_preserves_audio_for_retry(self):
         self.fetch.return_value = Audio(b"fixture")
-        with patch.object(bridge_api, "transcribe"), patch.object(bridge_api, "summarize") as notes:
+        with patch.object(bridge_api, "save_mp4"), patch.object(bridge_api, "transcribe"), patch.object(bridge_api, "summarize") as notes:
             for _ in range(2):
                 with self.assertRaises(bridge_api.BridgeError):
                     self.client.save_recording(self.recording)
             self.fetch.assert_called_once()
             notes.assert_not_called()
             self.assertEqual(next(self.output.glob("*.mp3")).read_bytes(), b"fixture")
+
+    def test_failed_export_preserves_transcript_and_original(self):
+        self.fetch.return_value = Audio(b"fixture")
+
+        def transcribe(mp3):
+            mp3.with_suffix(".txt").write_text("Test transcript")
+
+        with patch.object(bridge_api, "transcribe", transcribe), patch.object(bridge_api, "summarize"), \
+                patch("bridge_api.subprocess.run", side_effect=OSError):
+            with self.assertRaisesRegex(bridge_api.BridgeError, "MP4 export"):
+                self.client.save_recording(self.recording)
+        self.assertEqual(next(self.output.glob("*.txt")).read_text(), "Test transcript")
+        self.assertEqual(next(self.output.glob("*.mp3")).read_bytes(), b"fixture")
+        self.assertFalse(list(self.output.glob("*.mp4")))
+
+    def test_mp4_export_rejects_symlinks(self):
+        mp3 = self.folder / "fixture.mp3"
+        mp3.with_suffix(".mp4").symlink_to(self.folder / "other")
+        with self.assertRaisesRegex(bridge_api.BridgeError, "symlink"):
+            bridge_api.save_mp4(mp3)
 
     @unittest.skipUnless(os.environ.get("BRIDGE_TEST_AUDIO") == "1", "requires the local Mac models")
     def test_offline_speech_to_notes(self):
@@ -73,7 +93,14 @@ class RecordingTests(unittest.TestCase):
         self.assertIn("friday", transcript.read_text().lower())
         self.assertIn("friday", summary.read_text().lower())
         self.assertIn("confirmation", summary.read_text().split("## Action items")[-1].lower())
-        paths = [result, transcript, summary]
+        mp4 = result.with_suffix(".mp4")
+        streams = subprocess.check_output(
+            ["ffprobe", "-v", "error", "-show_entries", "stream=codec_name,codec_type",
+             "-of", "csv=p=0", mp4], text=True,
+        )
+        self.assertEqual(streams.strip(), "aac,audio")
+        subprocess.run(["ffmpeg", "-v", "error", "-xerror", "-i", mp4, "-f", "null", "-"], check=True)
+        paths = [result, mp4, transcript, summary]
         for path in paths:
             self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
         times = [p.stat().st_mtime_ns for p in paths]

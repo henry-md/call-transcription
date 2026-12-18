@@ -1,6 +1,7 @@
 # Audio, transcripts, summaries and temporary files in the recording folder.
 /call-recordings/
 *.mp3
+*.mp4
 *.wav
 *.m4a
 *.summary.md

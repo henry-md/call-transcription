@@ -2,8 +2,10 @@
 
 import base64
 import json
+import os
 import re
 import shutil
+import subprocess
 import tempfile
 from email.utils import parsedate_to_datetime
 from pathlib import Path
@@ -17,6 +19,33 @@ from summarize import summarize
 
 
 OUTPUT = Path(__file__).resolve().parent / "call-recordings"
+
+
+def save_mp4(mp3: Path) -> Path:
+    """Encode one private, audio-only MP4 and preserve the original download."""
+    target = mp3.with_suffix(".mp4")
+    if target.is_symlink():
+        raise BridgeError("Refusing to follow an MP4 symlink.")
+    if target.exists():
+        if not target.is_file() or not target.stat().st_size:
+            raise BridgeError("The MP4 path is occupied by an invalid file.")
+        return target
+    try:
+        with tempfile.TemporaryDirectory(dir=mp3.parent) as tmp:
+            draft = Path(tmp) / "audio.mp4"
+            subprocess.run(
+                ["ffmpeg", "-nostdin", "-v", "error", "-i", mp3, "-map", "0:a:0",
+                 "-map_metadata", "-1", "-c:a", "aac", "-b:a", "48k",
+                 "-movflags", "+faststart", draft],
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True, timeout=3600,
+            )
+            if not draft.stat().st_size:
+                raise BridgeError("The MP4 is empty.")
+            draft.chmod(0o600)
+            os.link(draft, target)
+    except (OSError, subprocess.SubprocessError):
+        raise BridgeError("The MP3 is safe. MP4 export failed.") from None
+    return target
 
 
 class NoRedirect(HTTPRedirectHandler):
@@ -106,6 +135,12 @@ class Client:
                 part.chmod(0o600)
                 part.replace(target)
         print(f"MP3 saved at {target}")
+        # Attempt both outputs even if one encoder fails. A retry reuses good files.
+        export_error = None
+        try:
+            print(f"MP4 saved at {save_mp4(target)}")
+        except BridgeError as error:
+            export_error = error
         transcribe(target)
         transcript = target.with_suffix(".txt")
         if transcript.is_symlink() or not transcript.is_file() or not transcript.stat().st_size:
@@ -115,4 +150,6 @@ class Client:
         except (RuntimeError, OSError):
             raise BridgeError("The audio and transcript are safe. Local summarization failed.") from None
         print(f"Call notes saved at {notes}")
+        if export_error:
+            raise export_error
         return target

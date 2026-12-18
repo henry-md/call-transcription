@@ -44,6 +44,7 @@ cd ~/Developer/call-transcription
 The Mac saves each call under `~/Developer/call-transcription/call-recordings/`. Each file starts with the same local timestamp and Twilio recording SID.
 
 - `.mp3` holds the mixed conference audio. Twilio also retains a copy.
+- `.mp4` holds an audio-only AAC copy for playback. The Mac creates it locally with ffmpeg.
 - `.txt` contains the local Whisper transcript. It has no speaker labels.
 - `.summary.md` contains excerpts and possible action items selected by Apple's on-device model. Verify commitments and names against the audio. No follow-up happens automatically.
 
@@ -89,6 +90,6 @@ Keep the private, unedited `previous-number-config.json` next to the CLI. It con
 
 On December 18, 2026 the API reported a full, active account with a positive balance that stayed unchanged during setup. No number was purchased. [Twilio's published US rates](https://www.twilio.com/en-us/voice/pricing/us) list $0.0085/min for a local inbound leg, $0.014/min for a typical US outbound leg, conferencing from $0.0018 per participant per minute, recording at $0.0025/min and storage at $0.0005 per recorded minute per month. Destination, volume and separate voice agent fees can change the total. [Functions pricing](https://www.twilio.com/en-us/serverless/pricing) includes 10,000 invocations per month, then $0.0001 each. Transcription runs locally.
 
-A signed webhook request returned HTTP 200 with the expected TwiML. An unsigned request returned 403. The number, Messaging Service, dry runs and read-only rollback check passed. Twilio reported no active bridge or completed bridge recordings. No one was called. Live handoffs, join tones, hanging up and downloading real conference audio still need a live call to verify.
+A signed webhook request returned HTTP 200 with the expected TwiML. An unsigned request returned 403. The number, Messaging Service, dry runs and read-only rollback check passed. At setup, Twilio reported no active bridge or completed bridge recordings. No one was called. Live handoffs, join tones, hanging up and downloading real conference audio still need a live call to verify.
 
-Run `python3 -B -m unittest` with Python 3.11 or newer for offline tests. Use `BRIDGE_TEST_AUDIO=1 python3 -B -m unittest` on this Mac to include a synthetic audio test from MP3 to transcript and action items. Both use temporary directories and make no phone calls.
+Run `python3 -B -m unittest` with Python 3.11 or newer for offline tests. Use `BRIDGE_TEST_AUDIO=1 python3 -B -m unittest` on this Mac to include a synthetic audio test from MP3 to MP4, transcript and action items. Both use temporary directories and make no phone calls.
