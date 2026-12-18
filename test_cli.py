@@ -63,6 +63,30 @@ class CommandTests(unittest.TestCase):
         self.assertEqual(client.post.call_args.args[0], f"/Conferences/{sid}/Participants.json")
         self.assertEqual(client.post.call_args.args[1]["To"], "+12025550124")
 
+    def test_lone_inbound_caller_can_start_room_before_first_dial(self):
+        sid, agent, business = "CF" + "1" * 32, "CA" + "2" * 32, "CA" + "3" * 32
+        client = self.client.return_value
+        client.get.side_effect = [
+            {"sid": sid, "friendly_name": cli.ROOM, "status": "in-progress"},
+            {"participants": [{"status": "connected", "call_sid": agent}]},
+        ]
+        client.post.return_value = {"conference_sid": sid, "call_sid": business}
+        self.invoke("dial", "+12025550123", "--conference-sid", sid)
+        self.assertEqual(files.details(sid)["agent_sid"], agent)
+
+    def test_lone_known_outbound_line_is_not_the_agent(self):
+        sid, business = "CF" + "1" * 32, "CA" + "2" * 32
+        files.update_details(sid, {}, leg={"sid": business, "role": "Business"})
+        client = self.client.return_value
+        client.get.side_effect = [
+            {"sid": sid, "friendly_name": cli.ROOM, "status": "in-progress"},
+            {"participants": [{"status": "connected", "call_sid": business}]},
+        ]
+        client.post.return_value = {"conference_sid": sid, "call_sid": "CA" + "3" * 32}
+        with patch.object(cli, "henry_cell", return_value="+12025550124"):
+            self.invoke("add-henry", "--conference-sid", sid)
+        self.assertNotIn("agent_sid", files.details(sid))
+
     def test_invalid_closed_unrelated_or_empty_bridge_never_rings(self):
         sid = "CF" + "1" * 32
         client = self.client.return_value

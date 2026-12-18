@@ -75,6 +75,31 @@ class AttributionTests(unittest.TestCase):
         turns, _ = transcribe(self.client, self.mp3, self.record, self.info)
         self.assertEqual([s["speaker"] for s in turns], ["Speaker 1", "Speaker 1"])
 
+    def test_dial_time_recording_with_no_track_field(self):
+        self.legs.pop(self.business)
+        row = dict(track(self.henry, 7), source="OutboundAPI", channels=1, conference_sid=None)
+        del row["track"]
+        self.client.get.return_value = {"recordings": [row]}
+        self.whisper.side_effect = [[turn(1, 2, "Yes")], [turn(8, 9, "Yes")]]
+        turns, _ = transcribe(self.client, self.mp3, self.record, self.info)
+        self.assertEqual(turns[0]["speaker"], "Henry")
+        self.assertEqual(self.client.download.call_count, 1)
+
+    def test_unverified_or_ambiguous_tracks_are_skipped(self):
+        self.legs.pop(self.business)
+        row = dict(track(self.henry, 7), source="OutboundAPI", channels=1, conference_sid=None)
+        del row["track"]
+        self.whisper.return_value = []
+        for rows in ([dict(row, track="both")], [dict(row, track="outbound")],
+                     [dict(row, channels=2)], [dict(row, source="Conference")],
+                     [dict(row, source="RecordVerb")], [dict(row, call_sid=self.business)],
+                     [dict(row, conference_sid="CF" + "a" * 32)],
+                     [row, dict(row, sid="RE" + "b" * 32)]):
+            with self.subTest(rows=rows):
+                self.client.get.return_value = {"recordings": rows}
+                transcribe(self.client, self.mp3, self.record, self.info)
+                self.client.download.assert_not_called()
+
     def test_failed_or_missing_tracks_use_mixed_labels(self):
         self.client.get.side_effect = [BridgeError("Unavailable"), {"recordings": []}]
         self.whisper.return_value = [turn(0, 1, "Test")]

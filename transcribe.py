@@ -72,12 +72,18 @@ def leg_segments(client, folder, record, leg):
     sid = leg["sid"]
     if not re.fullmatch(r"CA[0-9a-fA-F]{32}", sid):
         raise BridgeError("Invalid participant SID.")
-    rows = items(client, f"/Calls/{sid}/Recordings.json", "recordings")
+    rows = [row for row in items(client, f"/Calls/{sid}/Recordings.json", "recordings")
+            if row.get("call_sid") == sid and row.get("status") == "completed"
+            and row.get("conference_sid") in (None, record.get("conference_sid"))
+            and row.get("source") != "Conference"]
     for row in rows:
-        if (row.get("call_sid") != sid or row.get("status") != "completed"
-                or row.get("conference_sid") not in (None, record.get("conference_sid"))
-                or row.get("source") == "Conference"
-                or row.get("track") != "inbound"):
+        # Twilio can omit track on the mono recording requested at dial time.
+        # Only trust our inbound request for a single matching outbound call.
+        if row.get("track") != "inbound" and not (
+            leg.get("separate") and len(rows) == 1 and "track" not in row
+            and row.get("source") == "OutboundAPI" and row.get("channels") == 1
+            and row.get("conference_sid") is None
+        ):
             continue
         start = datetime.fromisoformat(record["start"])
         offset = (parsedate_to_datetime(row["start_time"]) - start).total_seconds()

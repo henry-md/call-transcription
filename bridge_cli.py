@@ -120,7 +120,9 @@ def add_participant(number, dry_run, conference_sid=None, *, fields=None, role="
         connected = [p for p in items(client, path, "participants") if p.get("status") == "connected"]
         if not connected:
             raise BridgeError("No one is connected to the requested bridge.")
-        if room["status"] == "init" and len(connected) == 1:
+        # The agent can start the room before anyone else joins. The local
+        # call history excludes known outbound lines from this inference.
+        if len(connected) == 1:
             waiting = connected[0].get("call_sid")
     participant = client.post(path, form)
     sid = participant.get("conference_sid") or conference_sid
