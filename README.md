@@ -12,45 +12,72 @@ Grok Bot has a native [recorded-calls skill](skills/recorded-calls/SKILL.md). It
 
 1. Grok Bot runs `~/Developer/call-transcription/bridge status`. If someone is already there, don't start an unrelated call.
 2. Tell the voice agent, "Call +12025550125. Listen to the recording notice and wait in the bridge while Grok Bot dials the business. Stay connected during the wait. When the business answers, tell them the call is being recorded and get permission before proceeding. If they decline, end the conversation. Never use transferTo."
-3. Once the voice agent is waiting, Grok Bot runs `~/Developer/call-transcription/bridge dial <business-number>` with the actual E.164 number. Outbound participants skip the inbound recording notice. Arrange consent in advance if it must precede recording.
+3. Once the voice agent is waiting, check `bridge status` again. Use the new conference SID to run `bridge dial <business-number> --conference-sid <CF...> --name "<recipient>" --label "<one or two words>" --context "<why Henry asked for this call>"` once. Use the actual E.164 number. Outbound participants skip the inbound recording notice. Arrange consent in advance if it must precede recording.
 4. When Henry wants to take over, tell him the call is recorded and run `~/Developer/call-transcription/bridge add-henry --conference-sid <CF...>` using the conference SID from `bridge status`. Wait until Henry answers and confirms he can hear the business. The agent can then hang up its own leg. Keep the conference open.
 5. To bring the agent back while Henry and the business are connected, have it call +12025550125 again. It rejoins the same room. Use `bridge end` only when the conversation is finished.
 6. Check `~/Developer/call-transcription/bridge sync-status` for the conference SID and files. If Twilio is still processing the audio, allow time for another check.
 
 ## Commands
 
-Run these from `~/Developer/call-transcription` or use the full path above. Removing `--dry-run` from either dialing command places a real call. A dry run works offline and prints the form body with an account SID placeholder in the URL.
+Run these from `~/Developer/call-transcription` or use the full path above. Both dialing examples are offline previews. They print the request without contacting Twilio or saving call details. Removing `--dry-run` requests a real call.
 
 ```sh
 cd ~/Developer/call-transcription
 ./bridge status
-./bridge dial +12025550123 --dry-run
-./bridge add-henry --dry-run
-./bridge recordings 5
+sid=CF00000000000000000000000000000000  # Example only
+./bridge dial +12025550123 --conference-sid "$sid" --dry-run \
+  --name "Example Heating" --label "Furnace repair" \
+  --context "Confirm the repair date and ask whether Henry needs to be home."
+./bridge add-henry --conference-sid "$sid" --dry-run
+./bridge sync-status
 ```
 
 | Command | Effect |
 | --- | --- |
-| `./bridge dial <E.164> [--dry-run]` | Dials from +12025550125. The participant request also enables conference recording if it starts the room. |
-| `./bridge add-henry [--conference-sid CF...] [--dry-run]` | Dials the private `henry_cell` number. With a SID, it requires a connected participant in that exact bridge and never creates a new room. |
+| `./bridge dial <E.164> [--conference-sid CF...] [--dry-run]` | Calls the business from +12025550125. Accepts `--name`, `--label` and `--context`. |
+| `./bridge add-henry [--conference-sid CF...] [--dry-run]` | Calls the private `henry_cell` number. |
+| `./bridge annotate --conference-sid CF...` | Sets or updates any of `--name`, `--label` and `--context` locally. Never dials or changes the conference. |
 | `./bridge status` | Lists the waiting or active conference and participants by call SID, with available status, mute and hold information. |
 | `./bridge end` | Immediately disconnects everyone in the active bridge. |
-| `./bridge recordings [N]` | Lists the newest N completed recordings for this room (default 5) and downloads the newest completed MP3. |
+| `./bridge recordings [N]` | Lists the newest N completed recordings for this room (default 5) and saves the newest call with its transcript and notes. |
 | `./bridge sync` | Checks for completed calls and processes pending recordings. Respects retry delays. |
 | `./bridge sync-status` | Shows the last successful Twilio check, recent files and outstanding work. |
 
-## Automatic post-processing
+Use `--conference-sid` with both dialing commands for a call already in progress. The CLI verifies that someone is connected to that specific bridge. Without a SID, Twilio can create a new room, and the CLI requests only the mixed recording. Both commands accept `--mix-only` to skip a separate participant recording when using a SID.
 
-The Mac saves each call under `~/Developer/call-transcription/call-recordings/`. Each file starts with the same local timestamp and Twilio recording SID.
+## Call details and folders
 
-- `.mp3` holds the mixed conference audio. Twilio also retains a copy.
-- `.mp4` holds an audio-only AAC copy for playback. The Mac creates it locally with ffmpeg.
-- `.txt` contains the local Whisper transcript. It has no speaker labels.
-- `.summary.md` contains excerpts and possible action items selected by Apple's on-device model. Verify commitments and names against the audio. No follow-up happens automatically.
+Once you have a conference SID, you can add context before the business joins or correct it after the call. For example, with `sid` set to the actual conference SID and an existing UTF-8 file on the Mac, run
 
-The user LaunchAgent `com.henry.call-transcription` runs at login and every two minutes while the Mac is awake. It asks Twilio for completed conferences named `grokbot-bridge`. After sleep or a network outage it resumes from the last successful check, with a day of overlap. It queues calls before downloading media, retries failures, and skips processed conferences. A room with no recording is checked for up to a week. The queue and file index live in `~/Library/Application Support/call-transcription/sync.json`.
+```sh
+./bridge annotate --conference-sid "$sid" --name "Example Heating" \
+  --label "Service visit" --context @/path/to/private-notes.txt
+```
 
-The worker uses the local `whisper` and `ffmpeg` executables, the cached `~/.cache/whisper/base.pt`, Swift and Apple Intelligence. A later step can fail without losing the MP3. Run `./bridge recordings` to fetch the newest completed recording manually. The command preserves existing files.
+Both `dial` and `annotate` accept plain text or `@file` for context. Give the recipient's name and why Henry wants to call. The bridge saves the dialed number automatically. Prefer a private file for sensitive text to keep it out of shell history. These details stay on the Mac. Use `annotate` to fix missing details without repeating a dial request. Omitted fields keep their previous values.
+
+The Mac saves each conference under `~/Developer/call-transcription/call-recordings/`. A folder like `2026-12-18_1719_bridge-test/` uses the local recording start time and a one- or two-word label. If you omit the label, the worker looks for a phrase in the summary and falls back to `call`. It adds a numeric suffix to avoid collisions. An additional recording from the same conference goes in a subfolder such as `part-2/`.
+
+- `audio.mp3` is the original mixed conference audio. Twilio retains a copy. `audio.mp4` is an audio-only AAC copy for playback.
+- `transcript.md` has timestamps, speaker labels and a note about attribution.
+- Open `transcript.html` in a browser beside `audio.mp3`. Select any line to play from that point. The page highlights active lines and can scroll with playback. It works offline.
+- `summary.md` starts with **Context**, including the known participants, numbers, recording time and caller's explanation. **Summary** contains excerpts about the conversation and outcome, followed by **Action items**. Check names and commitments against the recording. No follow-up happens automatically.
+
+After processing, `annotate` rewrites the Context section while keeping the Summary and any reviewed action items. A new label renames the folder and updates the index. If you rename a folder in Finder, keep its hidden `.bridge.json` identifier so the next sync can locate it.
+
+## How speaker labels work
+
+For a confirmed SID, the CLI requests [Twilio participant recordings](https://www.twilio.com/docs/voice/api/conference-participant-resource) of audio received from each outbound line. These start at answer, can incur recording and storage charges, and remain at Twilio. The Mac deletes the temporary local copies after transcription. This needs no change to the number or inbound webhook.
+
+Whisper transcribes the conference mix and available participant tracks separately. The worker uses the call SIDs, recording start times and matching words to label the `Business` and `Henry` lines. It can use the clearer separate wording for closely aligned passages. `Grok Bot (likely)` means the agent was expected on the waiting line and the outbound tracks contain no matching speech at that time. None of these labels verifies who was holding the phone.
+
+For missing or ambiguous matches the Mac estimates up to two voices from pitch and frequency patterns using Whisper's NumPy installation. `Speaker 1` and `Speaker 2` are local to the recording. Short or unclear speech may get `Unknown speaker`. Similar voices, people speaking over one another, unexpected arrivals and transcription errors can cause wrong labels.
+
+## Automatic processing
+
+The user LaunchAgent `com.henry.call-transcription` runs at login and every two minutes while the Mac is awake. It asks Twilio for completed conferences named `grokbot-bridge`. After sleep or a network outage it resumes from the last successful check, with a day of overlap. It queues calls before downloading media, retries failures, and skips processed conferences. A room with no recording is checked for up to a week. The queue and file index live in `~/Library/Application Support/call-transcription/sync.json`. Look up the conference SID in `processed` for paths relative to `call-recordings/`, such as `2026-12-18_1719_bridge-test/audio.mp3`. Private files named `CF....json` beside the index store caller details and the role of each outbound line.
+
+The worker uses the local `whisper` and `ffmpeg` executables, the cached `~/.cache/whisper/base.pt`, Swift and Apple Intelligence. If Apple's model is unavailable, the notes identify excerpts chosen by text matching. A later step can fail without losing the MP3. Run `./bridge recordings` to fetch the newest completed recording manually. The command preserves existing files.
 
 To install or refresh the job on this Mac, run `/opt/homebrew/bin/python3 -B install_worker.py`. To stop it for this login, run `launchctl bootout gui/$(id -u)/com.henry.call-transcription`. The plist is in `~/Library/LaunchAgents/`. Move that plist out of the directory to keep the job from loading at the next login.
 
@@ -90,6 +117,6 @@ Keep the private, unedited `previous-number-config.json` next to the CLI. It con
 
 On December 18, 2026 the API reported a full, active account with a positive balance that stayed unchanged during setup. No number was purchased. [Twilio's published US rates](https://www.twilio.com/en-us/voice/pricing/us) list $0.0085/min for a local inbound leg, $0.014/min for a typical US outbound leg, conferencing from $0.0018 per participant per minute, recording at $0.0025/min and storage at $0.0005 per recorded minute per month. Destination, volume and separate voice agent fees can change the total. [Functions pricing](https://www.twilio.com/en-us/serverless/pricing) includes 10,000 invocations per month, then $0.0001 each. Transcription runs locally.
 
-A signed webhook request returned HTTP 200 with the expected TwiML. An unsigned request returned 403. The number, Messaging Service, dry runs and read-only rollback check passed. At setup, Twilio reported no active bridge or completed bridge recordings. No one was called. Live handoffs, join tones, hanging up and downloading real conference audio still need a live call to verify.
+A signed webhook request returned HTTP 200 with the expected TwiML. An unsigned request returned 403. The number, Messaging Service, dry runs and read-only rollback check passed. The separate participant recording request has been checked with dry runs and simulated Twilio responses. It has yet to be verified on a live call.
 
-Run `python3 -B -m unittest` with Python 3.11 or newer for offline tests. Use `BRIDGE_TEST_AUDIO=1 python3 -B -m unittest` on this Mac to include a synthetic audio test from MP3 to MP4, transcript and action items. Both use temporary directories and make no phone calls.
+Run `python3 -B -m unittest` with Python 3.11 or newer for offline tests. Use `BRIDGE_TEST_AUDIO=1 python3 -B -m unittest` on this Mac to include synthetic audio tests for MP4 export, transcription, speaker matching and action items. Both use temporary directories and make no phone calls.

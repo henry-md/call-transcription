@@ -5,7 +5,6 @@ import os
 import re
 import subprocess
 from pathlib import Path
-from tempfile import TemporaryDirectory
 from textwrap import wrap
 
 
@@ -85,73 +84,110 @@ def _choose(lines):
                     if match:
                         selected[kind].append(match)
         return [list(dict.fromkeys(items)) for items in selected.values()]
-    except (OSError, subprocess.SubprocessError, KeyError, ValueError, TypeError):
+    except (OSError, subprocess.SubprocessError, KeyError, ValueError, TypeError, AttributeError):
         raise RuntimeError("The local summary model could not process this transcript.") from None
 
 
-def _bullets(lines, empty):
-    # Escape explicit Markdown links, embeds and HTML in quoted call text.
-    def escape(line):
-        return re.sub(r"([\\*_\[\]()<>~!`|#&])", r"\\\1", line)
-
-    return "\n".join("- " + escape(line) for line in lines) or empty
+def _escape(text):
+    # Escape Markdown links, embeds and HTML in quoted call text.
+    return re.sub(r"([\\*_\[\]()<>~!`|#&])", r"\\\1", text)
 
 
-# Preserve explicit promises and the final confirmation even when the model
-# drops a detail during its second pass. Keep the original wording.
+_SMALL_TALK = re.compile(
+    r"(?:hi|hello|bye|goodbye|thanks?(?: (?:you|so much|very much))?"
+    r"|thank you(?: (?:so|very) much)?|\[?(?:music|silence|inaudible)\]?)[.!?,]*", re.I
+)
+_PURPOSE = re.compile(r"\b(?:calling (?:you )?(?:about|regarding|to)|like to|need help with)\b", re.I)
 _PROMISE = re.compile(
-    r"\b(?:(?:I|we)(?:['’]ll| will| are going to| am going to) "
-    r"(?:call|send|email|mail|check|confirm|submit|follow up|return|forward|contact|text)\b"
+    r"\b(?:(?:(?:I|we)(?:['’]ll| will| are going to| am going to)|please|(?:can|could|would) you(?: please)?) "
+    r"(?:call|send|email|mail|check|confirm|submit|follow up|return|forward|contact|text|pay|bring|sign)\b"
     r"|please remember to\b|you (?:will )?need to\b)", re.I
 )
 _CONFIRMATION = re.compile(r"\b(?:confirmed|scheduled|booked|rescheduled) (?:\w+ ){0,3}(?:for|on|at|to)\b", re.I)
 
 
-def summarize(transcript: Path) -> Path:
-    """Write matching private call notes, without replacing previous work."""
-    target = transcript.with_suffix(".summary.md")
-    if target.is_symlink() or transcript.is_symlink():
-        raise RuntimeError("Refusing to follow a call notes symlink.")
-    if target.is_file() and target.stat().st_size:
-        return target
+def digest(segments: list[dict]) -> str:
+    """Select verbatim excerpts. A model outage shouldn't block access to the call."""
+    # Whisper can split one sentence over several adjacent segments.
+    turns = []
+    for segment in segments:
+        who = " ".join(segment["speaker"].split())
+        text = " ".join(segment["text"].split())
+        if (turns and turns[-1][0] == who and segment["start"] - turns[-1][2] < 2
+                and not turns[-1][1].endswith((".", "!", "?"))):
+            text = turns.pop()[1] + " " + text
+        turns.append((who, text, segment["end"]))
 
-    text = transcript.read_text(encoding="utf-8")
-    # Whisper may produce a very long, unpunctuated line on a noisy call.
-    lines = []
-    for part in re.split(r"\n+|(?<=[.!?])\s+", text):
-        part = " ".join(part.split())
-        if part:
-            lines.extend(wrap(part, width=350, break_on_hyphens=False))
-    if not lines:
-        raise RuntimeError("The transcript is empty.")
-    highlights, actions = _choose(lines)
-    unique = list(dict.fromkeys(lines))
-    if len(highlights) + len(actions) > 10:
-        # Review provisional choices together so later corrections take priority.
-        candidates = set(highlights + actions)
-        highlights, actions = _choose([s for s in unique if s in candidates])
-    tasks = set(actions) | {line for line in lines if _PROMISE.search(line)}
-    actions = [line for line in unique if line in tasks and not _CONFIRMATION.search(line)]
-    final = next((line for line in reversed(lines) if _CONFIRMATION.search(line)), None)
-    points = set(highlights) | {final}
-    highlights = [line for line in unique if line in points and line not in actions]
+    lines, speakers = [], {}
+    for who, text, _ in turns:
+        for sentence in re.split(r"(?<=[.!?])\s+", text):
+            if _SMALL_TALK.fullmatch(sentence):
+                continue
+            for line in wrap(sentence, width=350, break_on_hyphens=False):
+                lines.append(line)
+                speakers.setdefault(line, set()).add(who)
+
+    unique = list(speakers)
+    note = ""
+    highlights, actions = [], []
+    if lines:
+        try:
+            highlights, actions = _choose(lines)
+            if len(highlights) + len(actions) > 10:
+                candidates = set(highlights + actions)
+                highlights, actions = _choose([s for s in unique if s in candidates])
+        except RuntimeError:
+            note = "The local model was unavailable. These excerpts use simple text matching.\n\n"
+
+    tasks = set(actions) | {s for s in unique if _PROMISE.search(s)}
+    actions = [s for s in unique if s in tasks and not _CONFIRMATION.search(s)]
+    final = next((s for s in reversed(lines) if _CONFIRMATION.search(s)), None)
+    purpose = next((s for s in unique if _PURPOSE.search(s)), None)
+    # Keep the reason and outcome even when a long call ends in small talk.
+    points = set(highlights or unique) | {purpose, final}
+    highlights = [s for s in unique if s in points and s not in actions]
     if len(highlights) > 6:
-        highlights = highlights[:3] + highlights[-3:]
-    body = (
-        "# Call summary\n\n"
-        "Excerpts from the automatic transcript. Check names, dates and commitments against the audio.\n\n"
-        + _bullets(highlights, "No key statements identified.")
-        + "\n\n## Action items\n\n"
-        + _bullets(actions, "No follow-up identified.")
+        keep = set(highlights[:2] + highlights[-2:]) | {purpose, final}
+        highlights = [s for s in highlights if s in keep]
+
+    def bullets(choices, empty):
+        rows = []
+        for line in choices:
+            who = ", ".join(sorted(speakers[line]))
+            rows.append(f"- **{_escape(who)}** {_escape(line)}")
+        return "\n".join(rows) or empty
+
+    empty = "See the action items below." if actions else "No clear discussion identified."
+    return (
+        "## Summary\n\n" + note + bullets(highlights, empty)
+        + "\n\n### Action items\n\n"
+        + bullets(actions, "No follow-up identified.")
         + "\n"
     )
-    with TemporaryDirectory(dir=target.parent) as folder:
-        draft = Path(folder) / target.name
-        draft.write_text(body, encoding="utf-8")
-        draft.chmod(0o600)
-        try:
-            os.link(draft, target)
-        except FileExistsError:
-            if target.is_symlink() or not target.is_file() or not target.stat().st_size:
-                raise RuntimeError("The summary destination is not a usable file.") from None
-    return target
+
+
+_SKIP = set("""
+a about after again am an and are as at be before being by call called calling can could did do
+does for from get go got had has have hello help here hi how i if in is it just like me my need
+of on or our please recorded regarding s send so t thank thanks that the their them then there
+this to today us ve very want was we what when will with would you your
+""".split())
+
+
+def suggested_label(summary: str) -> str:
+    """Prefer a short phrase in the excerpts, excluding speaker names and numbers."""
+    first = None
+    for line in summary.splitlines():
+        if not line.startswith("- "):
+            continue
+        text = re.sub(r"^- \*\*.*?\*\* ", "", line).casefold()
+        previous = None
+        for word in re.findall(r"[^\W\d_]+", text):
+            if word in _SKIP or len(word) == 1:
+                previous = None
+                continue
+            if previous:
+                return f"{previous} {word}"
+            first = first or word
+            previous = word
+    return first or "call"

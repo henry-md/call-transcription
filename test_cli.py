@@ -9,13 +9,17 @@ from pathlib import Path
 from unittest.mock import patch, Mock
 from urllib.parse import parse_qs
 
+import bridge_api
 import bridge_cli as cli
+import call_files as files
 
 
 class CommandTests(unittest.TestCase):
     def setUp(self):
         self.output = self.enterContext(redirect_stdout(io.StringIO()))
         self.client = self.enterContext(patch.object(cli, "Client"))
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(patch.multiple(files, DATA=self.root / "data", OUTPUT=self.root / "recordings"))
 
     def invoke(self, *args):
         with patch("sys.argv", ["bridge", *args]):
@@ -90,3 +94,94 @@ class CommandTests(unittest.TestCase):
         with self.assertRaises(cli.BridgeError):
             cli.live(client, end=True)
         client.post.assert_not_called()
+
+    def test_private_annotation_file_and_dry_run(self):
+        sid = "CF" + "1" * 32
+        context = self.root / "notes.txt"
+        context.write_text("Ask about the furnace.\nBring the warranty.")
+        params = ["--conference-sid", sid, "--name", "Example Company",
+                  "--context", f"@{context}", "--label", "Furnace repair"]
+        self.invoke("dial", "+12025550123", *params, "--dry-run")
+        self.assertFalse(files.DATA.exists())
+        preview = self.output.getvalue()
+        self.assertNotIn("Example Company", preview)
+        self.assertNotIn("furnace", preview.lower())
+        self.assertIn("RecordingTrack=inbound", preview)
+        self.invoke("annotate", *params)
+        self.client.assert_not_called()
+        self.assertEqual(files.details(sid), {
+            "name": "Example Company", "context": context.read_text(), "label": "furnace-repair",
+        })
+        self.assertEqual((files.DATA / f"{sid}.json").stat().st_mode & 0o777, 0o600)
+        self.invoke("annotate", "--conference-sid", sid, "--label", "New title")
+        self.assertEqual(files.details(sid)["context"], context.read_text())
+
+    def test_bad_metadata_fails_before_call(self):
+        for flag, value in (("--context", "@/missing/notes"), ("--name", "  "),
+                            ("--label", "../.."), ("--label", "one two three")):
+            with self.assertRaises(cli.BridgeError):
+                self.invoke("dial", "+12025550123", flag, value)
+        for args in (["--conference-sid", "../wrong", "--label", "Title"],
+                     ["--conference-sid", "CF" + "1" * 32]):
+            with self.assertRaises(cli.BridgeError):
+                self.invoke("annotate", *args)
+        self.client.assert_not_called()
+        self.assertFalse(files.DATA.exists())
+
+    def test_caller_metadata_is_stored_by_conference_and_call_sid(self):
+        sid, agent, business, cell = "CF" + "1" * 32, "CA" + "2" * 32, "CA" + "3" * 32, "CA" + "4" * 32
+        client = self.client.return_value
+        client.get.side_effect = [
+            {"sid": sid, "friendly_name": cli.ROOM, "status": "init"},
+            {"participants": [{"status": "connected", "call_sid": agent}]},
+            {"sid": sid, "friendly_name": cli.ROOM, "status": "in-progress"},
+            {"participants": [{"status": "connected", "call_sid": business}]},
+        ]
+        client.post.side_effect = [{"conference_sid": sid, "call_sid": call} for call in (business, cell)]
+        self.invoke("dial", "+12025550123", "--conference-sid", sid, "--label", "Repair",
+                    "--name", "Example Company", "--context", "Confirm Friday")
+        with patch.object(cli, "henry_cell", return_value="+12025550124"):
+            self.invoke("add-henry", "--conference-sid", sid, "--mix-only")
+        info = files.details(sid)
+        self.assertEqual(info["name"], "Example Company")
+        self.assertEqual(info["agent_sid"], agent)
+        self.assertEqual(info["context"], "Confirm Friday")
+        self.assertEqual(info["legs"][business]["role"], "Business")
+        self.assertEqual(info["legs"][cell]["role"], "Henry")
+        self.assertFalse(info["legs"][cell]["separate"])
+        (_, form), (_, handoff) = [call.args for call in client.post.call_args_list]
+        self.assertEqual(form["RecordingTrack"], "inbound")
+        self.assertEqual(form["Record"], "true")
+        self.assertEqual(form["Trim"], "do-not-trim")
+        self.assertNotIn("Example Company", str(form))
+        self.assertNotIn("Confirm Friday", str(form))
+        self.assertNotIn("Record", handoff)
+
+    def test_named_room_uses_returned_sid_and_never_redials_on_storage_failure(self):
+        sid = "CF" + "f" * 32
+        client = self.client.return_value
+        client.post.return_value = {"conference_sid": sid, "call_sid": "CA" + "1" * 32}
+        self.invoke("dial", "+12025550123", "--context", "Check order")
+        self.assertEqual(files.details(sid)["context"], "Check order")
+        client.post.reset_mock()
+        with patch.object(cli, "update_details", side_effect=OSError):
+            with self.assertRaisesRegex(cli.BridgeError, "Do not redial"):
+                self.invoke("dial", "+12025550123", "--label", "Bakery")
+        client.post.assert_called_once()
+
+    def test_participant_recording_api_is_read_only_and_scoped(self):
+        client = object.__new__(bridge_api.Client)
+        client.prefix = "/2010-04-01/Accounts/AC" + "0" * 32
+        client._opener = Mock()
+        client._auth = "fixture"
+        path = "/Calls/CA" + "1" * 32 + "/Recordings.json"
+        for invalid in ("/Calls.json", "/Calls/other/Recordings.json", "https://example.com" + path):
+            with self.assertRaises(cli.BridgeError):
+                client.get(invalid)
+        with self.assertRaises(cli.BridgeError):
+            client.post(path, {})
+        client._opener.open.assert_not_called()
+        client._request(path)
+        request = client._opener.open.call_args.args[0]
+        self.assertEqual(request.full_url, "https://api.twilio.com" + client.prefix + path)
+        self.assertEqual(request.get_method(), "GET")

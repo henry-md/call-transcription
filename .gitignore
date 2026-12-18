@@ -10,7 +10,7 @@
 /previous-number-config.json
 /before-join-tone.json
 /bridge.local.json
-/TASK.md
+/TASK*.md
 /codex-*.txt
 .env
 .env.*

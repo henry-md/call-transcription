@@ -34,11 +34,15 @@ class SyncTests(unittest.TestCase):
         root = Path(stack.enter_context(TemporaryDirectory()))
         stack.enter_context(redirect_stdout(io.StringIO()))
         self.now = int(datetime(2026, 1, 2, tzinfo=timezone.utc).timestamp())
-        self.api = Mock(spec_set=["get", "save_recording"])
-        self.api.save_recording.side_effect = lambda row: root / (row["sid"] + ".mp3")
+        self.api = Mock(spec_set=["get"])
+        self.output = root / "recordings"
+        self.state = root / "sync.json"
+        self.export = Mock(side_effect=lambda client, row: self.output / row["sid"] / "audio.mp3")
         stack.enter_context(patch.multiple(
-            syncer, DATA=root, STATE=root / "sync.json", OUTPUT=root / "recordings",
-            Client=Mock(return_value=self.api), time=Mock(time=lambda: self.now),
+            syncer.files, DATA=root, OUTPUT=self.output, save_recording=self.export,
+        ))
+        stack.enter_context(patch.multiple(
+            syncer, Client=Mock(return_value=self.api), time=Mock(time=lambda: self.now),
         ))
 
     def sync(self, *responses):
@@ -57,32 +61,32 @@ class SyncTests(unittest.TestCase):
         }))
         state = self.sync(rooms(A, B))
         self.assertEqual(set(state["processed"]), {A, B})
-        self.assertEqual(self.api.save_recording.call_args_list, [call(audio(A)), call(audio(B))])
+        self.assertEqual(self.export.call_args_list, [call(self.api, audio(A)), call(self.api, audio(B))])
 
     def test_pending_survives_a_new_search_window(self):
         state = self.sync(rooms(A), {"recordings": []})
         self.assertIn(A, state["pending"])
         self.now += 60
         self.sync(rooms(), {"recordings": [audio(A, "processing")]})
-        self.api.save_recording.assert_not_called()
+        self.export.assert_not_called()
         self.now += 3 * DAY
         state = self.sync(rooms(), {"recordings": [audio(A)]})
         self.assertFalse(state["pending"])
-        self.api.save_recording.assert_called_once_with(audio(A))
+        self.export.assert_called_once_with(self.api, audio(A))
 
     def test_failed_call_retries_after_backoff_without_blocking_the_next_call(self):
-        self.api.save_recording.side_effect = [OSError("private details"), Path("b.mp3"), Path("a.mp3")]
+        self.export.side_effect = [OSError("private details"), self.output / "b/audio.mp3", self.output / "a/audio.mp3"]
         with self.assertRaises(syncer.BridgeError):
             self.sync(rooms(A, B), {"recordings": [audio(A)]}, {"recordings": [audio(B)]})
         state = syncer.read_state()
-        self.assertNotIn("private details", syncer.STATE.read_text())
-        self.assertEqual(state["processed"], {B: ["b.mp3"]})
+        self.assertNotIn("private details", self.state.read_text())
+        self.assertEqual(state["processed"], {B: ["b/audio.mp3"]})
         self.now = state["pending"][A]["retry_at"] - 1
         self.sync(rooms(A, B))
-        self.assertEqual(self.api.save_recording.call_count, 2)
+        self.assertEqual(self.export.call_count, 2)
         self.now += 1
         state = self.sync(rooms(), {"recordings": [audio(A)]})
-        self.assertEqual(state["processed"], {A: ["a.mp3"], B: ["b.mp3"]})
+        self.assertEqual(state["processed"], {A: ["a/audio.mp3"], B: ["b/audio.mp3"]})
         self.assertFalse(state["pending"])
 
     def test_error_halfway_through_a_scan_keeps_the_previous_cursor(self):
@@ -91,7 +95,7 @@ class SyncTests(unittest.TestCase):
         with self.assertRaises(syncer.BridgeError):
             self.sync(rooms(A, next_page="/Conferences.json?Page=1"), TimeoutError("private details"))
         self.assertEqual(syncer.read_state()["checked"], prior["checked"])
-        self.assertNotIn("private details", syncer.STATE.read_text())
+        self.assertNotIn("private details", self.state.read_text())
         state = self.sync(rooms(A), {"recordings": [audio(A)]})
         self.assertNotIn("error", state)
         self.assertIn(A, state["processed"])
@@ -102,4 +106,14 @@ class SyncTests(unittest.TestCase):
         state = self.sync(rooms(A), {"recordings": []})
         self.assertFalse(state["pending"])
         self.assertIn(A, state["processed"])
-        self.api.save_recording.assert_not_called()
+        self.export.assert_not_called()
+
+    def test_late_participant_audio_stays_queued_for_the_next_poll(self):
+        self.export.side_effect = [syncer.TracksPending(), self.output / "result/audio.mp3"]
+        state = self.sync(rooms(A), {"recordings": [audio(A)]})
+        self.assertIn("participant", state["pending"][A]["status"])
+        self.assertNotIn("retry_at", state["pending"][A])
+        self.now += 120
+        state = self.sync(rooms(), {"recordings": [audio(A)]})
+        self.assertEqual(state["processed"][A], ["result/audio.mp3"])
+        self.assertFalse(state["pending"])

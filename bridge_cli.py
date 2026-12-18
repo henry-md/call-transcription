@@ -2,16 +2,16 @@
 
 import argparse
 import json
-from pathlib import Path
 import re
 from email.utils import parsedate_to_datetime
+from pathlib import Path
 from urllib.parse import urlencode
 
 from bridge_api import BridgeError, Client
+from call_files import BRIDGE_NUMBER as FROM_NUMBER, slug, update_details, validate_sid
 from conferences import ROOM, conferences, items
 
 
-FROM_NUMBER = "+12025550125"
 LOCAL_CONFIG = Path(__file__).resolve().with_name("bridge.local.json")
 PARTICIPANTS = f"/Conferences/{ROOM}/Participants.json"
 
@@ -30,12 +30,20 @@ def parse_args():
     dial = commands.add_parser("dial", help="Call a number and join it to the bridge")
     dial.add_argument("number", metavar="E.164", help="Phone number including + and country code")
     henry = commands.add_parser("add-henry", help="Call Henry's cell and join him to the bridge")
-    henry.add_argument("--conference-sid", metavar="CF...", help="Only join this specific live bridge")
+    annotate = commands.add_parser("annotate", help="Set or update a call's local details")
+    annotate.add_argument("--conference-sid", required=True, metavar="CF...")
+    for command in (dial, annotate):
+        command.add_argument("--label", help="One or two words for the folder name")
+        command.add_argument("--name", help="Person or business being called")
+        command.add_argument("--context", help="Why you're calling, as text or @path to a UTF-8 file")
     for command in (dial, henry):
+        command.add_argument("--conference-sid", metavar="CF...", help="Only join this specific live bridge")
+        command.add_argument("--mix-only", action="store_true",
+                             help="Skip the extra participant recording when using --conference-sid")
         command.add_argument("--dry-run", action="store_true", help="Show the request without making a call")
     commands.add_parser("status", help="List the active conference and its participants")
     commands.add_parser("end", help="End the active conference for everyone")
-    recordings = commands.add_parser("recordings", help="List recent bridge recordings and save the newest MP3")
+    recordings = commands.add_parser("recordings", help="List recent recordings and save the newest call folder")
     recordings.add_argument("count", metavar="N", nargs="?", type=int, default=5, help="Number to list (default 5)")
     commands.add_parser("sync", help="Process all outstanding bridge recordings now")
     commands.add_parser("sync-status", help="Show the last local check, retries and processed calls")
@@ -52,15 +60,36 @@ def henry_cell():
     return cell
 
 
-def add_participant(number, dry_run, conference_sid=None):
+def annotation(args):
+    fields = {}
+    if args.label is not None:
+        fields["label"] = slug(args.label)
+    for key in ("name", "context"):
+        value = getattr(args, key)
+        if value is None:
+            continue
+        if key == "context" and value.startswith("@"):
+            try:
+                path = Path(value[1:]).expanduser()
+                if not path.is_file():
+                    raise OSError
+                value = path.read_text(encoding="utf-8")
+            except (OSError, RuntimeError, ValueError):
+                raise BridgeError("Could not read the UTF-8 context file.") from None
+        if not value.strip():
+            raise BridgeError(f"Provide a nonempty --{key}.")
+        fields[key] = value.strip()
+    return fields
+
+
+def add_participant(number, dry_run, conference_sid=None, *, fields=None, role="Business", mix_only=False):
     if not re.fullmatch(r"\+[1-9][0-9]{1,14}", number):
         raise BridgeError("Use an E.164 phone number with a leading + and country code.")
     if number == FROM_NUMBER:
         raise BridgeError("The bridge cannot dial its own number.")
     path = PARTICIPANTS
     if conference_sid is not None:
-        if not re.fullmatch(r"CF[0-9a-fA-F]{32}", conference_sid):
-            raise BridgeError("Invalid conference SID.")
+        validate_sid(conference_sid)
         path = f"/Conferences/{conference_sid}/Participants.json"
     form = {
         "From": FROM_NUMBER,
@@ -71,6 +100,10 @@ def add_participant(number, dry_run, conference_sid=None):
         "EndConferenceOnExit": "false",
         "Beep": "onEnter",
     }
+    separate = conference_sid is not None and not mix_only
+    if separate:
+        # Only record the additional line when joining a confirmed live room.
+        form.update(Record="true", RecordingTrack="inbound", Trim="do-not-trim")
     if dry_run:
         print(f"Dry run from {FROM_NUMBER} to {number}. No request sent.")
         print("POST /2010-04-01/Accounts/{accountSid}" + path)
@@ -78,15 +111,28 @@ def add_participant(number, dry_run, conference_sid=None):
         print(urlencode(form))
         return
     client = Client()
+    waiting = None
     if conference_sid is not None:
         room = client.get(f"/Conferences/{conference_sid}.json")
         if (room.get("sid") != conference_sid or room.get("friendly_name") != ROOM
                 or room.get("status") not in ("init", "in-progress")):
             raise BridgeError("The requested room is not a live Grok Bot bridge.")
-        if not any(p.get("status") == "connected" for p in items(client, path, "participants")):
+        connected = [p for p in items(client, path, "participants") if p.get("status") == "connected"]
+        if not connected:
             raise BridgeError("No one is connected to the requested bridge.")
+        if room["status"] == "init" and len(connected) == 1:
+            waiting = connected[0].get("call_sid")
     participant = client.post(path, form)
-    print(f"Requested a call to {number} for {ROOM}. Call SID {participant['call_sid']}.")
+    sid = participant.get("conference_sid") or conference_sid
+    call = participant.get("call_sid")
+    print(f"Requested a call to {number} for {ROOM}. Call SID {call}. Conference SID {sid}.")
+    try:
+        if (conference_sid and sid != conference_sid) or not re.fullmatch(r"CA[0-9a-fA-F]{32}", call or ""):
+            raise BridgeError("Unexpected participant.")
+        leg = {"sid": call, "number": number, "role": role, "separate": separate}
+        update_details(sid, fields or {}, leg=leg, waiting=waiting)
+    except (OSError, ValueError, TypeError, BridgeError):
+        raise BridgeError("Call requested but details were not saved. Check status and use annotate. Do not redial.") from None
 
 
 def live(client, end):
@@ -135,7 +181,8 @@ def recordings(client, count):
     recent = sorted(found.values(), key=created, reverse=True)[:count]
     for rec in recent:
         print(f"{rec['date_created']}  {rec['sid']}  {rec.get('duration') or '?'} seconds")
-    client.save_recording(recent[0])
+    from postprocess import manual_save
+    manual_save(client, recent[0])
 
 
 def main():
@@ -143,9 +190,18 @@ def main():
     if args.command in ("sync", "sync-status"):
         from postprocess import sync, report
         return sync() if args.command == "sync" else report()
-    if args.command in ("dial", "add-henry"):
-        number = henry_cell() if args.command == "add-henry" else args.number
-        add_participant(number, args.dry_run, getattr(args, "conference_sid", None))
+    if args.command == "annotate":
+        from postprocess import annotate
+        validate_sid(args.conference_sid)
+        fields = annotation(args)
+        if not fields:
+            raise BridgeError("Provide --label, --name or --context.")
+        annotate(args.conference_sid, fields)
+    elif args.command in ("dial", "add-henry"):
+        henry = args.command == "add-henry"
+        add_participant(henry_cell() if henry else args.number, args.dry_run, args.conference_sid,
+                        fields={} if henry else annotation(args), role="Henry" if henry else "Business",
+                        mix_only=args.mix_only)
     elif args.command == "recordings":
         if args.count < 1:
             raise BridgeError("N must be a positive integer.")

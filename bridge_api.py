@@ -7,18 +7,12 @@ import re
 import shutil
 import subprocess
 import tempfile
-from email.utils import parsedate_to_datetime
 from pathlib import Path
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode, urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 from twilio_login import BridgeError, credentials
-from transcribe import transcribe
-from summarize import summarize
-
-
-OUTPUT = Path(__file__).resolve().parent / "call-recordings"
 
 
 def save_mp4(mp3: Path) -> Path:
@@ -74,8 +68,11 @@ class Client:
             if url.scheme != "https" or url.netloc != "api.twilio.com":
                 raise BridgeError("Unexpected Twilio pagination URL.")
         suffix = url.path.removeprefix(self.prefix)
+        if form is not None and suffix.startswith("/Calls/"):
+            raise BridgeError("Participant recording lookups must be read-only.")
         if not re.fullmatch(r"/(?:Conferences(?:/(?:CF[0-9a-fA-F]{32}|grokbot-bridge)"
-                            r"(?:/(?:Participants|Recordings))?)?\.json|Recordings/RE[0-9a-fA-F]{32}\.mp3)", suffix):
+                            r"(?:/(?:Participants|Recordings))?)?\.json|Calls/CA[0-9a-fA-F]{32}/Recordings\.json|"
+                            r"Recordings/RE[0-9a-fA-F]{32}\.mp3)", suffix):
             raise BridgeError("Unexpected Twilio resource.")
         target = "https://api.twilio.com" + self.prefix + suffix
         params = urlencode(query) if query is not None else url.query
@@ -112,44 +109,18 @@ class Client:
         with self._request(path, form=form) as response:
             return json.load(response)
 
-    def save_recording(self, recording):
-        sid = recording["sid"]
+    def download(self, sid, target):
+        """Fetch one complete MP3. Keep credentials off the redirect request."""
         if not re.fullmatch(r"RE[0-9a-fA-F]{32}", sid):
             raise BridgeError("Invalid recording identifier.")
-        stamp = parsedate_to_datetime(recording["date_created"]).astimezone()
-        folder = OUTPUT
-        folder.mkdir(mode=0o700, parents=True, exist_ok=True)
-        target = folder / f"{stamp:%Y-%m-%d_%H%M%S}_{sid}.mp3"
-        if target.is_symlink() or folder.is_symlink():
-            raise BridgeError("Refusing to follow a recording symlink.")
-        if not target.is_file() or not target.stat().st_size:
-            with tempfile.TemporaryDirectory(dir=folder) as tmp:
-                part = Path(tmp) / "download.mp3"
-                with self._request(f"/Recordings/{sid}.mp3") as response, part.open("xb") as out:
-                    if response.headers.get_content_type() not in ("audio/mpeg", "audio/mp3", "application/octet-stream"):
-                        raise BridgeError("Twilio did not return MP3 audio.")
-                    shutil.copyfileobj(response, out)
-                    expected = response.headers.get("Content-Length")
-                    if not out.tell() or (expected and out.tell() != int(expected)):
-                        raise BridgeError("Twilio returned incomplete audio. Try again later.")
-                part.chmod(0o600)
-                part.replace(target)
-        print(f"MP3 saved at {target}")
-        # Attempt both outputs even if one encoder fails. A retry reuses good files.
-        export_error = None
-        try:
-            print(f"MP4 saved at {save_mp4(target)}")
-        except BridgeError as error:
-            export_error = error
-        transcribe(target)
-        transcript = target.with_suffix(".txt")
-        if transcript.is_symlink() or not transcript.is_file() or not transcript.stat().st_size:
-            raise BridgeError("The MP3 is safe. A transcript is not available yet.")
-        try:
-            notes = summarize(transcript)
-        except (RuntimeError, OSError):
-            raise BridgeError("The audio and transcript are safe. Local summarization failed.") from None
-        print(f"Call notes saved at {notes}")
-        if export_error:
-            raise export_error
-        return target
+        with tempfile.TemporaryDirectory(dir=target.parent) as tmp:
+            part = Path(tmp) / "download.mp3"
+            with self._request(f"/Recordings/{sid}.mp3") as response, part.open("xb") as out:
+                if response.headers.get_content_type() not in ("audio/mpeg", "audio/mp3", "application/octet-stream"):
+                    raise BridgeError("Twilio did not return MP3 audio.")
+                shutil.copyfileobj(response, out)
+                expected = response.headers.get("Content-Length")
+                if not out.tell() or (expected and out.tell() != int(expected)):
+                    raise BridgeError("Twilio returned incomplete audio. Try again later.")
+            part.chmod(0o600)
+            os.link(part, target)
