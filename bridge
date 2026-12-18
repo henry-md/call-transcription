@@ -1,0 +1,19 @@
+#!/usr/bin/env python3
+import os
+import sys
+
+sys.dont_write_bytecode = True
+os.umask(0o077)
+
+from bridge_api import BridgeError
+from bridge_cli import main
+
+if __name__ == "__main__":
+    try:
+        main()
+    except BridgeError as exc:
+        sys.exit(f"bridge: {exc}")
+    except (OSError, KeyError, TypeError, ValueError) as exc:
+        sys.exit(f"bridge: Could not process the request ({type(exc).__name__}).")
+    except KeyboardInterrupt:
+        sys.exit(130)
