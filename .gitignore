@@ -1,0 +1,20 @@
+# Audio, transcripts, summaries and temporary files in the recording folder.
+/call-recordings/
+*.mp3
+*.wav
+*.m4a
+*.summary.md
+
+# Private routing snapshots, local settings and development logs.
+/previous-number-config.json
+/before-join-tone.json
+/bridge.local.json
+/TASK.md
+/codex-*.txt
+.env
+.env.*
+*.log
+.DS_Store
+__pycache__/
+*.py[cod]
+.venv/
