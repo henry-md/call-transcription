@@ -1,5 +1,8 @@
+import fuzzysort from 'fuzzysort';
+import distance from 'damerau-levenshtein';
+
 // Embedded in each offline page. Keep offsets in the original text for highlighting.
-function words(text) {
+export function words(text) {
   const tokens = /[\p{L}\p{M}\p{N}]+(?:['’][\p{L}\p{M}\p{N}]+)*/gu;
   return Array.from(text.matchAll(tokens), ({ 0: word, index }) => ({
     start: index, end: index + word.length,
@@ -7,34 +10,40 @@ function words(text) {
   }));
 }
 
-// Bounded edit distance with adjacent swaps. Keep short words and numbers literal.
-function matches(word, term) {
-  if (word.includes(term)) return true;
-  const limit = term.length >= 8 ? 2 : 1;
-  if (term.length < 4 || term.length > 40 || Math.abs(word.length - term.length) > limit ||
-      /\p{N}/u.test(word + term)) return false;
-
-  let older;
-  let previous = Array.from({ length: term.length + 1 }, (_, i) => i);
-  for (let i = 1; i <= word.length; i++) {
-    const row = [i];
-    let best = i;
-    for (let j = 1; j <= term.length; j++) {
-      const cost = word[i - 1] === term[j - 1] ? 0 : 1;
-      row[j] = Math.min(previous[j] + 1, row[j - 1] + 1, previous[j - 1] + cost);
-      if (i > 1 && j > 1 && word[i - 1] === term[j - 2] && word[i - 2] === term[j - 1]) {
-        row[j] = Math.min(row[j], older[j - 2] + 1);
-      }
-      best = Math.min(best, row[j]);
-    }
-    if (best > limit) return false;
-    older = previous;
-    previous = row;
+// Search adjacent words together as well, so "gb" and "grokbot" can
+// highlight "Grok Bot" without joining a speaker to their first spoken word.
+export function indexField(text) {
+  const tokens = words(text);
+  const keys = tokens.map(token => token.key);
+  for (let i = 1; i < tokens.length; i++) {
+    const left = tokens[i - 1], right = tokens[i];
+    const pair = left.key + ' ' + right.key;
+    left.next = right.previous = pair;
+    keys.push(pair);
   }
-  return previous[term.length] <= limit;
+  return { text, tokens, keys };
 }
 
-function buildQuery(vocabulary, query) {
+function matches(key, term) {
+  const boundary = key.indexOf(' ');
+  if (/\p{N}/u.test(key + term)) return boundary < 0 && key.includes(term);
+  const match = fuzzysort.single(term, key);
+  if (boundary >= 0) {
+    // Only match a pair when the query actually uses both words' initials.
+    if (!match) return false;
+    const positions = match.indexes;
+    return positions[0] === 0 && positions.includes(boundary + 1);
+  }
+  if (match) return true;
+
+  // Recover swapped, extra or mistyped letters. Bound the size of the
+  // distance matrix for pasted text. Abbreviations have no length cutoff.
+  if (Math.abs(key.length - term.length) > 2 || term.length > 40) return false;
+  const { steps, similarity } = distance(key, term);
+  return steps === 1 ? similarity >= 0.5 : steps === 2 && similarity >= 0.75;
+}
+
+export function buildQuery(vocabulary, query) {
   const terms = [...new Set(words(query).map(token => token.key).filter(Boolean))];
   // Compare each distinct word just once per term, even for repeated speaker names.
   const groups = terms.map(term => new Set(vocabulary.filter(key => matches(key, term))));
@@ -45,7 +54,7 @@ function buildQuery(vocabulary, query) {
   };
 }
 
-function enableSearch(turns, reveal) {
+export function enableSearch(turns, reveal) {
   const input = document.getElementById('search');
   const clear = document.getElementById('clear');
   const count = document.getElementById('count');
@@ -56,24 +65,23 @@ function enableSearch(turns, reveal) {
     return;
   }
   const lines = turns.map(({ button }) => {
-    const fields = [button.querySelector('strong'), button.lastElementChild].map(node => {
-      const text = node.textContent;
-      return { node, text, tokens: words(text) };
-    });
-    return { button, fields, keys: fields.flatMap(field => field.tokens.map(token => token.key)) };
+    const fields = [button.querySelector('strong'), button.lastElementChild]
+      .map(node => ({ node, ...indexField(node.textContent) }));
+    return { button, fields, keys: fields.flatMap(field => field.keys) };
   });
   const vocabulary = [...new Set(lines.flatMap(line => line.keys))];
 
   function highlight({ node, text, tokens }, hits) {
     // Only ever insert text nodes, even for markup spoken aloud or pasted into search.
-    if (!tokens.some(token => hits.has(token.key))) {
+    const marked = token => hits.has(token.key) || hits.has(token.previous) || hits.has(token.next);
+    if (!tokens.some(marked)) {
       if (node.childElementCount) node.textContent = text;
       return;
     }
     const fragment = document.createDocumentFragment();
     let offset = 0;
     for (const token of tokens) {
-      if (!hits.has(token.key)) continue;
+      if (!marked(token)) continue;
       const mark = document.createElement('mark');
       mark.textContent = text.slice(token.start, token.end);
       fragment.append(text.slice(offset, token.start), mark);

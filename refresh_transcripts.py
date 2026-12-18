@@ -10,9 +10,12 @@ from postprocess import locked
 from transcript import render_html
 
 
-# Fingerprint the original player without its three call-specific sections.
+# Fingerprint released players without their three call-specific sections.
 # A hand-edited player or unrelated HTML file should stay untouched.
-_ORIGINAL = "a1f86a9778b02133ae7fb236a4fd56e47966618f88714a86b32913962dbc6b91"
+_PLAYERS = {
+    "a1f86a9778b02133ae7fb236a4fd56e47966618f88714a86b32913962dbc6b91",  # Original
+    "b6f330db27bbec798aa906bf1f298c8e09c7bf60f7d7b170922916a200d6e21d",  # First search box
+}
 _SECTIONS = re.compile(r"(<title>[^<]*</title>|<header>.*?</header>|<main>.*?</main>)", re.S)
 _HEADER = re.compile(r"<header><b>Transcript</b><h1>([^<]*)</h1>([^<]*)</header>")
 _TURN = re.compile(
@@ -31,7 +34,7 @@ def rebuild(page):
     updated = render_html(turns, note, title)
     if updated != page:
         parts = _SECTIONS.split(page)
-        if (sha256("".join(parts[::2]).encode()).hexdigest() != _ORIGINAL
+        if (sha256("".join(parts[::2]).encode()).hexdigest() not in _PLAYERS
                 or parts[1::2] != _SECTIONS.split(updated)[1::2]):
             raise ValueError("Unrecognized template or transcript edits.")
     return updated

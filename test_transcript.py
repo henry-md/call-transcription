@@ -55,15 +55,16 @@ class TranscriptTests(unittest.TestCase):
         page = render_html(TURNS, NOTE, TITLE)
         self.assertIn('type="search"', page)
         self.assertIn('type="checkbox"', page)
-        self.assertIn('enableSearch(turns, reveal);', page)
-        self.assertIn(Path(__file__).with_name("transcript_search.js").read_text(), page)
+        self.assertIn('TranscriptSearch.enableSearch(turns, reveal);', page)
+        self.assertIn(Path(__file__).with_name("transcript_search.bundle.js").read_text(), page)
         self.assertNotIn("<script src", page)
 
     @unittest.skipUnless(shutil.which("node"), "requires Node to run the offline search code")
     def test_search_terms_and_original_highlight_offsets(self):
-        script = Path(__file__).with_name("transcript_search.js").read_text()
+        script = Path(__file__).with_name("transcript_search.bundle.js").read_text()
         checks = """
         const assert = require('node:assert/strict');
+        const { words, buildQuery } = TranscriptSearch;
         const text = 'Henry Let’s meet at Café Azul on Friday.';
         const tokens = words(text);
         const keys = tokens.map(token => token.key);
@@ -79,11 +80,36 @@ class TranscriptTests(unittest.TestCase):
         assert.ok(search("ppoint").includes(other));
         assert.ok(!search("henry appointment").includes(keys));
         assert.ok(!search("2025").includes(other));
-        assert.ok(!search("yet").includes(other));
+        assert.ok(search("yet").includes(other));  // One typo in a short word.
+        assert.ok(!search("why").includes(other));
         assert.ok(!search("  !... ").active);
         assert.ok(search("").includes([]));
         """
         subprocess.run(["node", "-"], input=script + "\n" + checks, text=True, check=True)
+
+    @unittest.skipUnless(shutil.which("node"), "requires Node to run the offline search code")
+    def test_short_queries_and_joined_names_in_the_embedded_bundle(self):
+        bundle = Path(__file__).with_name("transcript_search.bundle.js").read_text()
+        checks = """
+        const assert = require('node:assert/strict');
+        const { indexField, buildQuery } = TranscriptSearch;
+        const agent = indexField('Grok Bot');
+        const other = indexField('Henry');
+        const vocabulary = [...agent.keys, ...other.keys];
+        for (const term of ['g', 'gb', 'grk', 'grk bot', 'grokbot', 'grkbt', 'grk bt', 'grk bto']) {
+          const q = buildQuery(vocabulary, term);
+          assert.ok(q.includes(agent.keys), term);
+          assert.ok(!q.includes(other.keys), term);
+        }
+        const query = buildQuery(vocabulary, 'grk bot');
+        assert.ok(query.hits.has('grok') && query.hits.has('bot'));
+        assert.ok(buildQuery(vocabulary, 'grokbot').hits.has('grok bot'));
+        assert.ok(buildQuery(vocabulary, 'hny').includes(other.keys));
+        assert.ok(!buildQuery(['a'], 'b').includes(['a']));
+        assert.ok(buildQuery(['ab'], 'ba').includes(['ab']));
+        assert.ok(!buildQuery(['grok', 'bot'], 'grokbot').includes(['grok', 'bot']));
+        """
+        subprocess.run(["node", "-"], input=bundle + "\n" + checks, text=True, check=True)
 
     def test_invalid_intervals_never_enter_the_html(self):
         for start, end in ((-1, 0), (4, 3), ("NaN", 2), (2, float("inf")), ('1" hidden', 2)):

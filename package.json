@@ -1,0 +1,15 @@
+{
+  "name": "call-transcription",
+  "private": true,
+  "scripts": {
+    "build": "node build-search.mjs",
+    "test": "node build-search.mjs --check && python3 -B -m unittest test_transcript test_refresh_transcripts"
+  },
+  "dependencies": {
+    "damerau-levenshtein": "1.0.8",
+    "fuzzysort": "3.1.0"
+  },
+  "devDependencies": {
+    "esbuild": "0.28.2"
+  }
+}

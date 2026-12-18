@@ -44,7 +44,7 @@ def render_html(segments, note, title):
             f'<span class="time">{timestamp(start)}</span> '
             f'<strong>{escape(speaker)}</strong> <span>{escape(turn["text"])}</span></button>'
         )
-    search = Path(__file__).with_name("transcript_search.js").read_text(encoding="utf-8")
+    search = Path(__file__).with_name("transcript_search.bundle.js").read_text(encoding="utf-8")
     return _PAGE.substitute(title=escape(title), note=escape(note), search=search,
                             turns="\n".join(rows) or "<p>No speech detected.</p>")
 
@@ -186,7 +186,7 @@ player.addEventListener('error', audioError);
 if (player.error) audioError();
 
 $search
-enableSearch(turns, reveal);
+TranscriptSearch.enableSearch(turns, reveal);
 </script>
 </body>
 </html>

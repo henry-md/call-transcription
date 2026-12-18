@@ -37,7 +37,7 @@ class RefreshTests(unittest.TestCase):
         self.old = original(self.page)
         # The fixture uses the old controls with today's CSS and script.
         shell = "".join(updater._SECTIONS.split(self.old)[::2])
-        self.enterContext(patch.object(updater, "_ORIGINAL", sha256(shell.encode()).hexdigest()))
+        self.enterContext(patch.object(updater, "_PLAYERS", {sha256(shell.encode()).hexdigest()}))
 
     def test_preview_then_upgrade_preserves_reviewed_text_times_and_empty_parts(self):
         folder = self.output / "renamed call"

@@ -19,3 +19,6 @@
 __pycache__/
 *.py[cod]
 .venv/
+
+# Build dependencies for the offline transcript player.
+/node_modules/

@@ -67,11 +67,17 @@ After processing, `annotate` rewrites the Context section while keeping the Summ
 
 ## Search a transcript
 
-Press `/` or click the search box. Type a speaker, a few words or both. Search keeps lines that contain all the terms in any order and highlights the matching words. For example, `henyr firday` finds Henry’s lines about Friday. Search ignores case and accents and allows small typos in words of four or more letters. Shorter terms and numbers use substring matching.
+Press `/` or click the search box. Search starts with the first character and highlights lines that match all the terms in any order. Try `grk bot`, `gb` or `grokbot` to find Grok Bot. You can skip letters, omit spaces between adjacent words and make small typos. For example, `henyr firday` finds Henry’s lines about Friday. Search ignores case and accents. Numbers use literal substring matching.
 
 Select a result to play it, or press Enter to focus the first result and Enter again to play. Press Escape or click Clear to restore the full transcript. Searching never uploads the call or your query.
 
 New pages include search automatically. To preview upgrades for older pages, run `python3 -B refresh_transcripts.py`. Add `--apply` to update recognized pages in place. This preserves the text, speaker labels and timing from the HTML and leaves audio and Markdown files alone. It skips unrecognized templates.
+
+### Updating the search code
+
+The Python worker embeds the committed `transcript_search.bundle.js` in each page. Generating and reading transcripts requires no npm install. The player uses `fuzzysort` for skipped letters and initials and `damerau-levenshtein` for spelling errors and adjacent swaps.
+
+For development, run `npm ci` to install the pinned packages. Edit `transcript_search.js`, run `npm run build` and commit the generated bundle with the source. The build uses esbuild and includes the dependency licenses. Run `npm test` to check that the bundle matches the source and run the transcript tests. When releasing a new player, add the previous template’s fingerprint to `_PLAYERS` in `refresh_transcripts.py` before upgrading older pages.
 
 ## How speaker labels work
 
