@@ -2,20 +2,14 @@
 import argparse
 import base64
 import json
-import re
 import sys
 import urllib.error
 import urllib.parse
 import urllib.request
-from pathlib import Path
 
 sys.dont_write_bytecode = True
-from twilio_login import BridgeError, credentials
-
-
-BACKUP = Path(__file__).with_name("previous-number-config.json")
-DEPLOYED_URL = "https://example.twil.io/voice"
-NUMBER_SID = "PN00000000000000000000000000000000"
+from bridge_config import BridgeError, setting, verified_backup
+from twilio_login import credentials
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -24,11 +18,11 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
 
 
 def restore(token, apply=False):
-    saved = json.loads(BACKUP.read_bytes())
+    saved = verified_backup()
     ac = saved["account_sid"]
-    if (saved["sid"] != NUMBER_SID or saved["phone_number"] != "+12025550125"
-            or not re.fullmatch("AC[0-9a-fA-F]{32}", ac)
-            or saved["trunk_sid"] != "TK00000000000000000000000000000000"
+    number_sid = saved["sid"]
+    deployed_url = setting("TWILIO_VOICE_URL", r"https://[a-zA-Z0-9.-]+[.]twil[.]io/voice")
+    if (saved["trunk_sid"] != setting("TWILIO_ORIGINAL_TRUNK_SID", r"TK[0-9a-fA-F]{32}")
             or saved["voice_application_sid"]
             or saved["voice_method"] != "POST"
             or saved["voice_url"].rstrip("/") != "https://demo.twilio.com/welcome/voice"):
@@ -36,7 +30,7 @@ def restore(token, apply=False):
 
     opener = urllib.request.build_opener(NoRedirect)
     auth = "Basic " + base64.b64encode(f"{ac}:{token}".encode()).decode()
-    url = f"https://api.twilio.com/2010-04-01/Accounts/{ac}/IncomingPhoneNumbers/{NUMBER_SID}.json"
+    url = f"https://api.twilio.com/2010-04-01/Accounts/{ac}/IncomingPhoneNumbers/{number_sid}.json"
 
     def number(form=None):
         body = urllib.parse.urlencode(form).encode() if form else None
@@ -51,7 +45,7 @@ def restore(token, apply=False):
     if all(current[k] == saved[k] for k in keys):
         print("The original voice route is already in place.")
         return
-    if (current["voice_url"] != DEPLOYED_URL or current["voice_method"] != "POST"
+    if (current["voice_url"] != deployed_url or current["voice_method"] != "POST"
             or current["trunk_sid"] or current["voice_application_sid"]):
         sys.exit("The live voice route changed after setup. No update sent.")
     if not apply:
@@ -72,7 +66,7 @@ if __name__ == "__main__":
     args = parser.parse_args()
     try:
         username, token = credentials()
-        if username != json.loads(BACKUP.read_bytes())["account_sid"]:
+        if username != verified_backup()["account_sid"]:
             sys.exit("Restore requires the account login. Unset TWILIO_API_KEY_SID and TWILIO_API_KEY_SECRET.")
         restore(token, args.apply)
     except BridgeError as exc:

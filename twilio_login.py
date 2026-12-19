@@ -3,24 +3,22 @@
 import ctypes
 import os
 
-
-class BridgeError(Exception):
-    pass
+from bridge_config import BridgeError, bridge_number
 
 
 KEYCHAIN_SERVICE = b"grokbot-bridge.twilio"
-KEYCHAIN_ACCOUNT = b"+12025550125"
 
 
 def credentials():
     """Read a matching API key pair or use the dedicated login Keychain item."""
     if os.environ.get("TWILIO_API_KEY_SID") and os.environ.get("TWILIO_API_KEY_SECRET"):
         return os.environ["TWILIO_API_KEY_SID"], os.environ["TWILIO_API_KEY_SECRET"]
+    account = bridge_number().encode("ascii")
     security = ctypes.CDLL("/System/Library/Frameworks/Security.framework/Security")
     size, ptr = ctypes.c_uint32(), ctypes.c_void_p()
     status = security.SecKeychainFindGenericPassword(
         None, len(KEYCHAIN_SERVICE), KEYCHAIN_SERVICE,
-        len(KEYCHAIN_ACCOUNT), KEYCHAIN_ACCOUNT,
+        len(account), account,
         ctypes.byref(size), ctypes.byref(ptr), None,
     )
     if status:

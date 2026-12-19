@@ -14,6 +14,7 @@
 /codex-*.txt
 .env
 .env.*
+!/.env.example
 *.log
 .DS_Store
 __pycache__/

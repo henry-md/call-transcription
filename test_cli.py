@@ -1,7 +1,6 @@
 """Offline checks for dry runs, routing and one-room limits."""
 
 import io
-import json
 import tempfile
 import unittest
 from contextlib import redirect_stdout
@@ -10,6 +9,7 @@ from unittest.mock import patch, Mock
 from urllib.parse import parse_qs
 
 import bridge_api
+import bridge_config
 import bridge_cli as cli
 import call_files as files
 
@@ -19,6 +19,9 @@ class CommandTests(unittest.TestCase):
         self.output = self.enterContext(redirect_stdout(io.StringIO()))
         self.client = self.enterContext(patch.object(cli, "Client"))
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.env = self.root / ".env"
+        self.env.write_text("TWILIO_BRIDGE_NUMBER=+12025550125\nHENRY_CELL=+12025550124\n")
+        self.enterContext(patch.object(bridge_config, "ENV_FILE", self.env))
         self.enterContext(patch.multiple(files, DATA=self.root / "data", OUTPUT=self.root / "recordings"))
 
     def invoke(self, *args):
@@ -30,21 +33,41 @@ class CommandTests(unittest.TestCase):
         lines = self.output.getvalue().splitlines()
         self.assertTrue(lines[1].endswith("/Conferences/grokbot-bridge/Participants.json"))
         self.assertEqual(parse_qs(lines[-1]), {
-            "From": [cli.FROM_NUMBER], "To": [target], "ConferenceRecord": ["record-from-start"],
+            "From": ["TWILIO_BRIDGE_NUMBER"], "To": [target], "ConferenceRecord": ["record-from-start"],
             "StartConferenceOnEnter": ["true"], "EndConferenceOnExit": ["false"],
             "Beep": ["onEnter"], "ConferenceTrim": ["do-not-trim"],
         })
 
     def test_business_preview(self):
         self.invoke("dial", "+12025550123", "--dry-run")
-        self.assert_dry("+12025550123")
+        self.assert_dry("RECIPIENT")
 
     def test_handoff_preview(self):
-        settings = Path(self.enterContext(tempfile.TemporaryDirectory())) / "local.json"
-        settings.write_text(json.dumps({"henry_cell": "+12025550124"}))
-        with patch.object(cli, "LOCAL_CONFIG", settings):
-            self.invoke("add-henry", "--dry-run")
-        self.assert_dry("+12025550124")
+        self.invoke("add-henry", "--dry-run")
+        self.assert_dry("HENRY_CELL")
+        self.assertNotIn("12025550124", self.output.getvalue())
+        self.assertNotIn("12025550125", self.output.getvalue())
+
+    def test_number_only_prints_the_bridge(self):
+        self.env.write_text("# local settings\nTWILIO_BRIDGE_NUMBER = '+12025550125'\n")
+        self.invoke("number")
+        self.assertEqual(self.output.getvalue(), "+12025550125\n")
+        self.client.assert_not_called()
+
+    def test_invalid_or_missing_settings_stop_before_a_call(self):
+        self.env.unlink()
+        with self.assertRaisesRegex(cli.BridgeError, ".env"):
+            self.invoke("number")
+        for text in ("TWILIO_BRIDGE_NUMBER=bad-value", "HENRY_CELL=", "invalid-line",
+                     "TWILIO_BRIDGE_NUMBER=+12025550125\nTWILIO_BRIDGE_NUMBER=+12025550126"):
+            self.env.write_text(text)
+            with self.assertRaises(cli.BridgeError) as failure:
+                self.invoke("dial", "+12025550123")
+            self.assertNotIn("bad-value", str(failure.exception))
+        self.env.write_text("TWILIO_BRIDGE_NUMBER=+12025550125\n")
+        with self.assertRaisesRegex(cli.BridgeError, "HENRY_CELL"):
+            self.invoke("add-henry")
+        self.client.assert_not_called()
 
     def test_handoff_to_waiting_room_uses_sid(self):
         sid = "CF" + "1" * 32
@@ -54,14 +77,15 @@ class CommandTests(unittest.TestCase):
             {"participants": [{"status": "connected"}]},
         ]
         client.post.return_value = {"call_sid": "CA" + "2" * 32}
-        with patch.object(cli, "henry_cell", return_value="+12025550124"):
-            self.invoke("add-henry", "--conference-sid", sid, "--dry-run")
-            self.client.assert_not_called()
-            self.assertIn(f"/Conferences/{sid}/Participants.json", self.output.getvalue())
-            self.invoke("add-henry", "--conference-sid", sid)
+        self.invoke("add-henry", "--conference-sid", sid, "--dry-run")
+        self.client.assert_not_called()
+        self.assertIn(f"/Conferences/{sid}/Participants.json", self.output.getvalue())
+        self.invoke("add-henry", "--conference-sid", sid)
         client.post.assert_called_once()
         self.assertEqual(client.post.call_args.args[0], f"/Conferences/{sid}/Participants.json")
         self.assertEqual(client.post.call_args.args[1]["To"], "+12025550124")
+        self.assertEqual(client.post.call_args.args[1]["From"], "+12025550125")
+        self.assertNotIn("12025550124", self.output.getvalue())
 
     def test_lone_inbound_caller_can_start_room_before_first_dial(self):
         sid, agent, business = "CF" + "1" * 32, "CA" + "2" * 32, "CA" + "3" * 32
@@ -83,8 +107,7 @@ class CommandTests(unittest.TestCase):
             {"participants": [{"status": "connected", "call_sid": business}]},
         ]
         client.post.return_value = {"conference_sid": sid, "call_sid": "CA" + "3" * 32}
-        with patch.object(cli, "henry_cell", return_value="+12025550124"):
-            self.invoke("add-henry", "--conference-sid", sid)
+        self.invoke("add-henry", "--conference-sid", sid)
         self.assertNotIn("agent_sid", files.details(sid))
 
     def test_invalid_closed_unrelated_or_empty_bridge_never_rings(self):
@@ -103,7 +126,7 @@ class CommandTests(unittest.TestCase):
         client.post.assert_not_called()
 
     def test_block_self_dial_and_ambiguous_flags(self):
-        for number, flag in ((cli.FROM_NUMBER, "--dry-run"), ("911", "--dry-run"),
+        for number, flag in (("+12025550125", "--dry-run"), ("911", "--dry-run"),
                              ("+12025550123", "--dry")):
             with self.assertRaises(cli.BridgeError):
                 self.invoke("dial", number, flag)
@@ -164,8 +187,7 @@ class CommandTests(unittest.TestCase):
         client.post.side_effect = [{"conference_sid": sid, "call_sid": call} for call in (business, cell)]
         self.invoke("dial", "+12025550123", "--conference-sid", sid, "--label", "Repair",
                     "--name", "Example Company", "--context", "Confirm Friday")
-        with patch.object(cli, "henry_cell", return_value="+12025550124"):
-            self.invoke("add-henry", "--conference-sid", sid, "--mix-only")
+        self.invoke("add-henry", "--conference-sid", sid, "--mix-only")
         info = files.details(sid)
         self.assertEqual(info["name"], "Example Company")
         self.assertEqual(info["agent_sid"], agent)

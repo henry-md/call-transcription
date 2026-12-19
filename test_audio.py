@@ -38,6 +38,7 @@ class RecordingTests(unittest.TestCase):
         self.folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.output = self.folder / "recordings"
         self.enterContext(patch.multiple(files, OUTPUT=self.output, DATA=self.folder / "data"))
+        self.enterContext(patch.object(files, "bridge_number", return_value="+12025550125"))
         self.fetch = self.enterContext(patch.object(self.client, "_request"))
         self.enterContext(redirect_stdout(io.StringIO()))
 
@@ -139,6 +140,7 @@ class RecordingTests(unittest.TestCase):
         self.assertIn("Confirm date", before)
         self.assertIn("Repair shop", before)
         self.assertIn(leg["number"], before)
+        self.assertIn("+12025550125", before)
         self.assertIn("### Action items", before)
         (folder / "summary.md").write_text(before + "Checked by hand.\n")
         other = {p.name: p.stat().st_ino for p in folder.iterdir() if p.name != "summary.md"}

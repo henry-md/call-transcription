@@ -12,7 +12,8 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode, urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
-from twilio_login import BridgeError, credentials
+from bridge_config import BridgeError, verified_backup
+from twilio_login import credentials
 
 
 def save_mp4(mp3: Path) -> Path:
@@ -50,10 +51,7 @@ class NoRedirect(HTTPRedirectHandler):
 
 class Client:
     def __init__(self):
-        config = json.loads(Path(__file__).with_name("previous-number-config.json").read_bytes())
-        account = config["account_sid"]
-        if config["phone_number"] != "+12025550125" or not re.fullmatch("AC[0-9a-fA-F]{32}", account):
-            raise BridgeError("The number backup does not match this bridge.")
+        account = verified_backup()["account_sid"]
         self.prefix = f"/2010-04-01/Accounts/{account}"
         key, secret = credentials()
         if not (key == account or re.fullmatch("SK[0-9a-fA-F]{32}", key)) or not secret:

@@ -10,6 +10,7 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile, TemporaryDirectory
 
 from bridge_api import BridgeError, save_mp4
+from bridge_config import bridge_number
 from summarize import digest, suggested_label
 from transcript import render_html, render_markdown
 from transcribe import transcribe
@@ -17,7 +18,6 @@ from transcribe import transcribe
 
 DATA = Path.home() / "Library" / "Application Support" / "call-transcription"
 OUTPUT = Path(__file__).resolve().parent / "call-recordings"
-BRIDGE_NUMBER = "+12025550125"
 MARKER = ".bridge.json"
 
 
@@ -96,7 +96,7 @@ def context(record, info):
     when = f"{start:%Y-%m-%d %H:%M:%S %z}"
     if record.get("duration"):
         when += f" ({record['duration']} seconds)"
-    lines += [f"- Bridge: {BRIDGE_NUMBER}", f"- Recording: {when}",
+    lines += [f"- Bridge: {bridge_number()}", f"- Recording: {when}",
               f"- Conference: `{record['conference_sid']}`"]
     return "\n".join(lines) + "\n\n"
 

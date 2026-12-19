@@ -5,14 +5,14 @@ description: Use for Henry's recorded phone calls, joining or handing off a call
 
 # Recorded calls for Henry
 
-Use Grok Bot's local execution tool on Henry's Mac for the commands below. The executable is `$HOME/Developer/call-transcription/bridge`. Run it by absolute path with `PATH=/opt/homebrew/bin:/usr/bin:/bin`. The examples abbreviate that path to `bridge`. Twilio authentication stays on the Mac. Never request, print or copy its credential.
+Use Grok Bot's local execution tool on Henry's Mac for the commands below. Run `"$HOME/Developer/call-transcription/bridge"` with `PATH=/opt/homebrew/bin:/usr/bin:/bin`. The examples abbreviate that path to `bridge`. Twilio authentication stays on the Mac. Never request, print or copy its credential.
 
-Act only on Henry's authorized calls. Installing, testing or explaining the skill never authorizes dialing. For checks, use only `bridge status`, `bridge dial +12025550123 --dry-run` and `bridge add-henry --dry-run`. Never test a live call.
+Act only on Henry's authorized calls. Installing, testing or explaining the skill never authorizes dialing. For checks, use only `bridge number`, `bridge status`, `bridge dial +12025550123 --dry-run` and `bridge add-henry --dry-run`. Never test a live call.
 
 ## Start a recorded call
 
 1. Identify the intended recipient, E.164 number, objective and boundaries. Check `bridge status` first. This number has one shared conference. Stop if someone is already in it or if the Mac is unavailable.
-2. Use the existing voice calling integration and its identity, consent and spending rules to have the voice agent call **+12025550125**. That number is the bridge. Do not send the agent to the business directly. Supply the actual goal, facts and limits, plus these instructions.
+2. Run `bridge number` locally. It reads `TWILIO_BRIDGE_NUMBER` from the private `.env` file. Use the returned E.164 number as the destination in the existing voice calling integration, following its identity, consent and spending rules. Stop if the lookup fails. Never open or copy the full settings file. Keep the number out of chat and notes. Do not send the agent to the business directly. Supply the actual goal, facts and limits, plus these instructions.
 
    > Wait through the recording notice and hold music. The business will join you. Once it answers, identify yourself as Henry's AI assistant, disclose the recording and obtain permission before proceeding. If someone declines, stop the conversation. A tone means someone joined. Check who it is before discussing private details. When Henry takes over, wait until he confirms he is connected, then end only your own leg. Never use transferTo.
 
@@ -29,8 +29,8 @@ After processing, `annotate` updates Context in `summary.md` and renames the fol
 ## Handoff or rejoin
 
 - For an existing call, confirm the active conference SID matches this conversation. If it's empty, stale or ambiguous, stop. Never start another business call to perform a handoff.
-- When Henry asks to join, tell him the call is recorded and run `bridge add-henry --conference-sid <CF...>` once with the confirmed conference SID. Stop if the room no longer exists or nobody is connected. Save Henry’s resulting call SID and wait for his connection before the agent leaves. Never use `bridge end` for a handoff.
-- To bring the voice agent back, have it call **+12025550125** again with the current context while Henry and the business remain connected. Verify the business and Henry are still connected using the saved call SIDs before rejoining. Tell the returning agent to stay until dismissed. Confirm it joined the same room.
+- When Henry asks to join, tell him the call is recorded and run `bridge add-henry --conference-sid <CF...>` once with the confirmed conference SID. The CLI reads `HENRY_CELL` privately. Stop if the room no longer exists or nobody is connected. Save Henry’s resulting call SID and wait for his connection before the agent leaves. Never use `bridge end` for a handoff.
+- To bring the voice agent back, run `bridge number` and have it call that bridge number again with the current context while Henry and the business remain connected. Verify the business and Henry are still connected using the saved call SIDs before rejoining. Tell the returning agent to stay until dismissed. Confirm it joined the same room.
 - A tone announces an arrival but does not identify the caller. Speak up about unexpected participants. Only invite an additional number if Henry specifically requests it and the recording notice has been handled.
 - The last departure ends the conference. Use `bridge end` only to end the confirmed conversation for everyone when authorized. An agent hanging up does not mean the conversation has ended.
 
